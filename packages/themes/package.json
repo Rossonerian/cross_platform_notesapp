@@ -1,0 +1,30 @@
+{
+  "name": "@pebble/themes",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./base.css": "./src/base.css",
+    "./packs/*.css": "./src/packs/*.css",
+    "./fonts.css": "./src/fonts.css"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fontsource-variable/fraunces": "^5.3.2",
+    "@fontsource-variable/inter": "^5.3.2",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@fontsource-variable/plus-jakarta-sans": "^5.3.1",
+    "@fontsource-variable/space-grotesk": "^5.3.1",
+    "@fontsource/silkscreen": "^5.3.1",
+    "@fontsource/space-mono": "^5.3.1",
+    "@material/material-color-utilities": "^0.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "~6.0.3",
+    "vitest": "^5.1.2"
+  }
+}
