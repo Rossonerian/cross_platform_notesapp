@@ -1,0 +1,63 @@
+.editor-body {
+  max-width: clamp(68ch, 72ch, 74ch);
+  width: 100%;
+  margin-inline: auto;
+  line-height: 1.65;
+  font-family: var(--font-body);
+  background-color: var(--editor-bg);
+  color: var(--editor-fg);
+}
+
+.editor-body ::selection {
+  background-color: var(--editor-selection);
+}
+
+.editor-body a {
+  color: var(--editor-link);
+}
+
+.editor-body code,
+.editor-body pre {
+  background-color: var(--editor-code-bg);
+  font-family: var(--font-mono);
+}
+
+@media (max-width: 600px) {
+  .editor-body {
+    max-width: 100%;
+    padding-inline: 18px;
+  }
+}
+
+@media (pointer: coarse) {
+  [role='button'],
+  button,
+  a,
+  input {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur-base: 0ms;
+    --dur-slow: 0ms;
+    --ease-standard: linear;
+    --ease-emphasized: linear;
+    --ease-enter: linear;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0ms !important;
+    transition-duration: 0ms !important;
+  }
+}
