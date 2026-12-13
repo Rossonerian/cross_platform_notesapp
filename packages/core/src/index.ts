@@ -11,3 +11,5 @@ export * from './inbox';
 export * from './store/docstore';
 export * from './store/memory';
 export * from './store/indexeddb';
+export * from './export';
+export * from './import';
