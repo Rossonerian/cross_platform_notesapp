@@ -1,2 +1,5 @@
-// Public API re-exports are added per module.
-export {};
+export * from './types';
+export * from './ids';
+export * from './sync/codec';
+export * from './crypto';
+export * from './registry';
