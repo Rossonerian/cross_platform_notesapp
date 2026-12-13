@@ -1,0 +1,144 @@
+[data-theme='pixel-art'] {
+  background-color: var(--surface-canvas);
+  background-image: var(--pattern-overlay);
+  background-repeat: repeat;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+}
+
+[data-theme='pixel-art'] .app-chrome {
+  background-color: var(--surface-raised);
+  border: 2px solid var(--border-strong);
+  box-shadow:
+    inset -2px -2px 0 0 var(--border-subtle),
+    inset 2px 2px 0 0 var(--surface-card);
+}
+
+[data-theme='pixel-art'] .card {
+  background-color: var(--surface-card);
+  border: 2px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow:
+    0 -2px 0 0 var(--border-strong),
+    0 2px 0 0 var(--border-strong),
+    -2px 0 0 0 var(--border-strong),
+    2px 0 0 0 var(--border-strong),
+    var(--elevation-1);
+  transition:
+    transform var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard);
+}
+
+[data-theme='pixel-art'] .card:hover {
+  transform: translate(-2px, -2px);
+  box-shadow:
+    0 -2px 0 0 var(--border-strong),
+    0 2px 0 0 var(--border-strong),
+    -2px 0 0 0 var(--border-strong),
+    2px 0 0 0 var(--border-strong),
+    var(--elevation-2);
+}
+
+[data-theme='pixel-art'] .btn {
+  font-family: var(--font-ui);
+  background-color: var(--surface-raised);
+  color: var(--text-primary);
+  border: 2px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow:
+    inset -2px -2px 0 0 var(--border-subtle),
+    var(--elevation-1);
+  transition:
+    transform var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard);
+}
+
+[data-theme='pixel-art'] .btn:active {
+  transform: translate(2px, 2px);
+  box-shadow: inset 2px 2px 0 0 var(--border-subtle);
+}
+
+[data-theme='pixel-art'] .btn-primary {
+  font-family: var(--font-ui);
+  background-color: var(--accent);
+  color: var(--text-on-accent);
+  border: 2px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow:
+    inset -2px -2px 0 0 var(--accent-strong),
+    var(--elevation-1);
+  transition:
+    transform var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard);
+}
+
+[data-theme='pixel-art'] .btn-primary:active {
+  transform: translate(2px, 2px);
+  box-shadow: inset 2px 2px 0 0 var(--accent-strong);
+}
+
+[data-theme='pixel-art'] .chip {
+  font-family: var(--font-ui);
+  background-color: var(--tag-bg);
+  color: var(--tag-fg);
+  border: 2px solid var(--border-strong);
+  border-radius: var(--radius-pill);
+  box-shadow: 2px 2px 0 0 var(--border-strong);
+}
+
+[data-theme='pixel-art'] .badge {
+  font-family: var(--font-display);
+  background-color: var(--accent-container);
+  color: var(--on-accent-container);
+  border: 2px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: 2px 2px 0 0 var(--border-strong);
+}
+
+[data-theme='pixel-art'] .palette {
+  font-family: var(--font-ui);
+  background-color: var(--surface-overlay);
+  color: var(--text-primary);
+  border: 2px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow:
+    0 -2px 0 0 var(--border-strong),
+    0 2px 0 0 var(--border-strong),
+    -2px 0 0 0 var(--border-strong),
+    2px 0 0 0 var(--border-strong),
+    var(--elevation-2);
+}
+
+[data-theme='pixel-art'] .palette-item[aria-selected='true'] {
+  background-color: var(--accent-container);
+  color: var(--on-accent-container);
+  outline: 2px solid var(--border-strong);
+  outline-offset: -2px;
+}
+
+[data-theme='pixel-art'] .editor-surface {
+  background-color: var(--editor-bg);
+  border: 2px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow:
+    0 -2px 0 0 var(--border-strong),
+    0 2px 0 0 var(--border-strong),
+    -2px 0 0 0 var(--border-strong),
+    2px 0 0 0 var(--border-strong),
+    var(--elevation-1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-theme='pixel-art'] .card,
+  [data-theme='pixel-art'] .card:hover,
+  [data-theme='pixel-art'] .btn,
+  [data-theme='pixel-art'] .btn:active,
+  [data-theme='pixel-art'] .btn-primary,
+  [data-theme='pixel-art'] .btn-primary:active {
+    transform: none;
+    transition: none;
+    animation: none;
+  }
+}
