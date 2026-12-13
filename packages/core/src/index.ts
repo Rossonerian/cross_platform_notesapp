@@ -5,3 +5,6 @@ export * from './crypto';
 export * from './registry';
 export * from './markdown';
 export * from './frontmatter';
+export * from './store/docstore';
+export * from './store/memory';
+export * from './store/indexeddb';
