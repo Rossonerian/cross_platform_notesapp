@@ -1,0 +1,23 @@
+{
+  "name": "@pebble/core",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "fflate": "^0.8.4",
+    "uuid": "^14.0.3",
+    "yjs": "^13.6.33"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "~6.0.3",
+    "vitest": "^5.1.2"
+  }
+}
