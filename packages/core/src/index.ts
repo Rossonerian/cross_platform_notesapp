@@ -8,3 +8,6 @@ export * from './frontmatter';
 export * from './crdt';
 export * from './rollover';
 export * from './inbox';
+export * from './store/docstore';
+export * from './store/memory';
+export * from './store/indexeddb';
