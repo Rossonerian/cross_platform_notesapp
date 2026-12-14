@@ -10,16 +10,30 @@ export default tseslint.config(
       '**/src-tauri/target/**',
       'apps/mobile/ios/**',
       'apps/mobile/android/**',
+      'packages/ui/playwright-report/**',
+      'packages/ui/test-results/**',
+      'packages/ui/dist/**',
     ],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
+    ignores: ['packages/ui/src/**'],
     languageOptions: {
       globals: {
         ...globals.node,
       },
     },
+  },
+  {
+    files: ['packages/ui/src/**'],
+    languageOptions: {
+      globals: {
+        ...globals.browser,
+      },
+    },
+  },
+  {
     rules: {
       '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/ban-ts-comment': [
