@@ -204,8 +204,6 @@ export function BoardView({ onOpenNote }: BoardViewProps) {
                     return (
                       <article
                         key={meta.id}
-                        role="button"
-                        tabIndex={0}
                         className={
                           meta.accentColor !== undefined
                             ? 'card board-card board-card-accent'
@@ -216,18 +214,18 @@ export function BoardView({ onOpenNote }: BoardViewProps) {
                             ? { borderTopColor: meta.accentColor }
                             : undefined
                         }
-                        onClick={() => onOpenNote(meta.id)}
-                        onKeyDown={(e) => {
-                          if (e.target !== e.currentTarget) return;
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            onOpenNote(meta.id);
-                          }
-                        }}
                       >
                         <div>
                           <div className="board-card-header">
-                            <h2 className="board-card-title">{displayTitle}</h2>
+                            <h2 className="board-card-title">
+                              <button
+                                type="button"
+                                className="board-card-open"
+                                onClick={() => onOpenNote(meta.id)}
+                              >
+                                {displayTitle}
+                              </button>
+                            </h2>
                             <div className="board-card-meta">
                               <span className="badge">{meta.kind}</span>
                               {meta.pinned && <span className="badge">Pinned</span>}
@@ -266,7 +264,7 @@ export function BoardView({ onOpenNote }: BoardViewProps) {
                             type="button"
                             className="btn btn-sm"
                             aria-label={
-                              meta.archived ? `Unarchive ${displayTitle}` : `Archive ${displayTitle}`
+                              meta.archived ? `Restore ${displayTitle}` : `Archive ${displayTitle}`
                             }
                             onClick={(e) => {
                               e.stopPropagation();
@@ -279,7 +277,7 @@ export function BoardView({ onOpenNote }: BoardViewProps) {
                           <button
                             type="button"
                             className="btn btn-sm"
-                            aria-label={`Cycle accent for ${displayTitle}`}
+                            aria-label={`Accent: cycle for ${displayTitle}`}
                             onClick={(e) => {
                               e.stopPropagation();
                               void vault.setNoteMeta(meta.id, {

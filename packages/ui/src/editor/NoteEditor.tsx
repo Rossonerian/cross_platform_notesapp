@@ -1,6 +1,6 @@
 import { defaultKeymap } from '@codemirror/commands';
 import { searchKeymap } from '@codemirror/search';
-import { EditorState } from '@codemirror/state';
+import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { useEffect, useRef } from 'react';
 import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next';
@@ -59,13 +59,17 @@ const editorCanvasTheme = EditorView.theme({
 
 export function NoteEditor({ doc, ariaLabel, onOpenLink, onClickTag }: NoteEditorProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const viewRef = useRef<EditorView | null>(null);
+  const ariaCompartmentRef = useRef(new Compartment());
+  const ariaLabelRef = useRef(ariaLabel);
   const onOpenLinkRef = useRef(onOpenLink);
   const onClickTagRef = useRef(onClickTag);
 
   useEffect(() => {
     onOpenLinkRef.current = onOpenLink;
     onClickTagRef.current = onClickTag;
-  }, [onOpenLink, onClickTag]);
+    ariaLabelRef.current = ariaLabel;
+  }, [onOpenLink, onClickTag, ariaLabel]);
 
   useEffect(() => {
     const parent = containerRef.current;
@@ -79,7 +83,9 @@ export function NoteEditor({ doc, ariaLabel, onOpenLink, onClickTag }: NoteEdito
       extensions: [
         editorCanvasTheme,
         EditorView.lineWrapping,
-        EditorView.contentAttributes.of({ 'aria-label': ariaLabel }),
+        ariaCompartmentRef.current.of(
+          EditorView.contentAttributes.of({ 'aria-label': ariaLabelRef.current }),
+        ),
         keymap.of([...yUndoManagerKeymap, ...defaultKeymap, ...searchKeymap]),
         yCollab(yText, null, { undoManager }),
         createLivePreviewExtension({
@@ -93,12 +99,24 @@ export function NoteEditor({ doc, ariaLabel, onOpenLink, onClickTag }: NoteEdito
       state,
       parent,
     });
+    viewRef.current = view;
 
     return () => {
+      viewRef.current = null;
       view.destroy();
       undoManager.destroy();
     };
-  }, [doc, ariaLabel]);
+  }, [doc]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: ariaCompartmentRef.current.reconfigure(
+        EditorView.contentAttributes.of({ 'aria-label': ariaLabel }),
+      ),
+    });
+  }, [ariaLabel]);
 
   return (
     <div className="editor-surface">

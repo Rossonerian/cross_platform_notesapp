@@ -276,17 +276,16 @@ export function App({ bridge, kv }: AppProps) {
           <button
             type="button"
             className="btn"
-            aria-label="Open command palette"
+            aria-keyshortcuts="Meta+K Control+K"
             onClick={() => setPaletteOpen(true)}
           >
             <Icon name="search" size={16} />
             <span>Search</span>
-            <span className="badge">⌘K</span>
+            <span className="badge" aria-hidden="true">⌘K</span>
           </button>
           <button
             type="button"
             className="btn"
-            aria-label="Open settings"
             onClick={() => setSettingsOpen(true)}
           >
             <Icon name="settings" size={16} />
