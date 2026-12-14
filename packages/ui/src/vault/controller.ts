@@ -32,7 +32,7 @@ const LAST_BACKUP_KV_KEY = 'lastBackupAt';
 const SEEDED_ONCE_KV_KEY = 'seededOnce';
 const SYNC_CONFIG_KV_KEY = 'syncConfig';
 
-const IGNORED_ORIGINS = new Set(['load', 'import', 'seed', 'remote', 'meta-ts']);
+const IGNORED_ORIGINS = new Set(['load', 'init', 'import', 'seed', 'remote', 'meta-ts']);
 const DEBOUNCE_WRITE_MS = 500;
 const HYDRATION_BATCH_SIZE = 50;
 
@@ -43,7 +43,7 @@ export interface EnsureNoteInit {
   accentColor?: string;
   seed?: boolean;
   createdAt?: string;
-  origin?: string;
+  origin?: 'init' | 'seed' | 'user';
 }
 
 export class VaultController {
@@ -137,7 +137,7 @@ export class VaultController {
       kind: 'daily',
       dailyDate: todayDate,
       createdAt: this.now().toISOString(),
-      origin: 'load',
+      origin: 'init',
     });
 
     // 5. Rollover from most recent prior daily note + drain capture inbox
@@ -341,7 +341,7 @@ export class VaultController {
       kind: 'daily',
       dailyDate: todayDate,
       createdAt: this.now().toISOString(),
-      origin: 'load',
+      origin: 'init',
     });
     const result = await this.runRolloverWithDoc(todayDoc, todayDate);
     if (result.status === 'rolled') {
