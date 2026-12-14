@@ -1,3 +1,4 @@
+import type { SyncStatus } from '@pebble/core';
 import type { Mode, ThemeId } from '@pebble/themes';
 import { create } from 'zustand';
 
@@ -18,6 +19,9 @@ export interface UiState {
   mode: Mode;
   seedColor: string;
   lastBackupAt: string | null;
+  syncStatus: SyncStatus;
+  lastSyncAt: string | null;
+  syncError: string | null;
   bannerDismissedSession: boolean;
   toast: ToastMessage | null;
   setView: (view: UiView) => void;
@@ -30,6 +34,9 @@ export interface UiState {
   setMode: (mode: Mode) => void;
   setSeedColor: (seedColor: string) => void;
   setLastBackupAt: (lastBackupAt: string | null) => void;
+  setSyncStatus: (syncStatus: SyncStatus) => void;
+  setLastSyncAt: (lastSyncAt: string | null) => void;
+  setSyncError: (syncError: string | null) => void;
   dismissBannerSession: () => void;
   showToast: (toast: ToastMessage) => void;
   clearToast: () => void;
@@ -45,6 +52,9 @@ export const useUiStore = create<UiState>((set) => ({
   mode: 'light',
   seedColor: '#6750a4',
   lastBackupAt: null,
+  syncStatus: 'disabled',
+  lastSyncAt: null,
+  syncError: null,
   bannerDismissedSession: false,
   toast: null,
   setView: (view) => set({ view }),
@@ -57,6 +67,9 @@ export const useUiStore = create<UiState>((set) => ({
   setMode: (mode) => set({ mode }),
   setSeedColor: (seedColor) => set({ seedColor }),
   setLastBackupAt: (lastBackupAt) => set({ lastBackupAt }),
+  setSyncStatus: (syncStatus) => set({ syncStatus }),
+  setLastSyncAt: (lastSyncAt) => set({ lastSyncAt }),
+  setSyncError: (syncError) => set({ syncError }),
   dismissBannerSession: () => set({ bannerDismissedSession: true }),
   showToast: (toast) => set({ toast }),
   clearToast: () => set({ toast: null }),

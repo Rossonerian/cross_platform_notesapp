@@ -29,6 +29,10 @@ export class MemoryDocStore implements DocStore {
     this.updates.set(docId, [new Uint8Array(snapshot)]);
   }
 
+  async deleteDoc(docId: string): Promise<void> {
+    this.updates.delete(docId);
+  }
+
   async listDocIds(): Promise<string[]> {
     return [...this.updates.keys()];
   }

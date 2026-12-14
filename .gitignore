@@ -5,6 +5,7 @@ coverage
 *.log
 target
 .env*
+!.env.example
 playwright-report
 test-results
 apps/mobile/ios/App/Pods

@@ -402,4 +402,42 @@ test.describe('Pebble M1 Web App E2E', () => {
     expect(axeRunCount).toBe(24);
     expect(errors).toEqual([]);
   });
+
+  test('SyncStatusBadge is visible in chrome and Settings Sync & E2EE passes axe-core across all 4 themes x light and dark', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const errors = trackPageErrors(page);
+    await page.goto('/');
+    await expect(page.getByRole('region', { name: 'Today stream' })).toBeVisible();
+
+    const syncBadge = page.getByRole('banner').locator('[data-sync-status]');
+    await expect(syncBadge).toBeVisible();
+    await expect(syncBadge).toHaveAttribute('data-sync-status', 'disabled');
+
+    await syncBadge.click();
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    await expect(settings).toBeVisible();
+    const syncSection = settings.getByRole('region', { name: 'Sync and E2EE' });
+    await expect(syncSection).toBeVisible();
+
+    let axeRunCount = 0;
+    for (const theme of THEME_LABELS) {
+      for (const mode of MODES) {
+        await settings.getByRole('button', { name: theme.label, exact: true }).click();
+        await settings.getByRole('button', { name: mode.label, exact: true }).click();
+        await settings.getByRole('button', { name: 'Edge API', exact: true }).click();
+
+        const results = await new AxeBuilder({ page }).analyze();
+        axeRunCount++;
+        const severe = results.violations.filter(
+          (v) => v.impact === 'serious' || v.impact === 'critical',
+        );
+        expect(severe, `${theme.id}/${mode.id} Settings Sync & E2EE axe violations`).toEqual([]);
+      }
+    }
+
+    expect(axeRunCount).toBe(8);
+    expect(errors).toEqual([]);
+  });
 });

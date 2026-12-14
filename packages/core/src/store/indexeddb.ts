@@ -81,6 +81,25 @@ export class IndexedDbDocStore implements DocStore {
     await done;
   }
 
+  async deleteDoc(docId: string): Promise<void> {
+    const db = await this.openDb();
+    const tx = db.transaction(UPDATES_STORE, 'readwrite');
+    const store = tx.objectStore(UPDATES_STORE);
+    const index = store.index(DOC_ID_INDEX);
+    const done = awaitTransaction(tx);
+
+    const cursorReq = index.openKeyCursor(globalThis.IDBKeyRange.only(docId));
+    cursorReq.onsuccess = () => {
+      const cursor = cursorReq.result;
+      if (cursor) {
+        store.delete(cursor.primaryKey);
+        cursor.continue();
+      }
+    };
+
+    await done;
+  }
+
   async listDocIds(): Promise<string[]> {
     const db = await this.openDb();
     const tx = db.transaction(UPDATES_STORE, 'readonly');

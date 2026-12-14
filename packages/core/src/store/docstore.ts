@@ -4,6 +4,7 @@ export interface DocStore {
   loadUpdates(docId: string): Promise<Uint8Array[]>;
   appendUpdate(docId: string, update: Uint8Array): Promise<void>; // must be durable before resolve
   replaceWithSnapshot(docId: string, snapshot: Uint8Array): Promise<void>; // compaction
+  deleteDoc(docId: string): Promise<void>;
   listDocIds(): Promise<string[]>;
   kv: {
     get(k: string): Promise<string | null>;

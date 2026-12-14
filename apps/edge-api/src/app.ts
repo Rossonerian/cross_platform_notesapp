@@ -1,0 +1,891 @@
+import { Hono, type Context } from 'hono';
+import type { SqlExecutor } from './db.js';
+
+const MAX_BATCH_SIZE = 500;
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const PAIR_CODE_TTL_MS = 10 * 60 * 1000;
+
+const B64_CHARS =
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+const B64_LOOKUP = new Int16Array(128).fill(-1);
+for (let i = 0; i < B64_CHARS.length; i++) {
+  B64_LOOKUP[B64_CHARS.charCodeAt(i)] = i;
+}
+
+function bytesToBase64(b: Uint8Array): string {
+  if (b.length === 0) {
+    return '';
+  }
+  const parts: string[] = [];
+  for (let i = 0; i < b.length; i += 3) {
+    const b0 = b[i] ?? 0;
+    const hasB1 = i + 1 < b.length;
+    const hasB2 = i + 2 < b.length;
+    const b1 = hasB1 ? (b[i + 1] ?? 0) : 0;
+    const b2 = hasB2 ? (b[i + 2] ?? 0) : 0;
+    const triple = (b0 << 16) | (b1 << 8) | b2;
+    parts.push(
+      B64_CHARS[(triple >> 18) & 0x3f] ?? '',
+      B64_CHARS[(triple >> 12) & 0x3f] ?? '',
+      hasB1 ? (B64_CHARS[(triple >> 6) & 0x3f] ?? '') : '=',
+      hasB2 ? (B64_CHARS[triple & 0x3f] ?? '') : '=',
+    );
+  }
+  return parts.join('');
+}
+
+function decodeB64Char(code: number): number {
+  if (code < 0 || code >= 128) {
+    throw new Error('Invalid base64 character');
+  }
+  const val = B64_LOOKUP[code];
+  if (val === undefined || val === -1) {
+    throw new Error('Invalid base64 character');
+  }
+  return val;
+}
+
+function base64ToBytes(s: string): Uint8Array {
+  if (s.length === 0) {
+    return new Uint8Array(0);
+  }
+  if (s.length % 4 !== 0) {
+    throw new Error('Invalid base64 length');
+  }
+  let pad = 0;
+  if (s.endsWith('==')) {
+    pad = 2;
+  } else if (s.endsWith('=')) {
+    pad = 1;
+  }
+  const outLen = (s.length / 4) * 3 - pad;
+  const out = new Uint8Array(outLen);
+  let outIdx = 0;
+  for (let i = 0; i < s.length; i += 4) {
+    const c0 = decodeB64Char(s.charCodeAt(i));
+    const c1 = decodeB64Char(s.charCodeAt(i + 1));
+    const isLast = i + 4 === s.length;
+    const c2 = isLast && pad >= 2 ? 0 : decodeB64Char(s.charCodeAt(i + 2));
+    const c3 = isLast && pad >= 1 ? 0 : decodeB64Char(s.charCodeAt(i + 3));
+    const triple = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+    out[outIdx++] = (triple >> 16) & 0xff;
+    if (outIdx < outLen) {
+      out[outIdx++] = (triple >> 8) & 0xff;
+    }
+    if (outIdx < outLen) {
+      out[outIdx++] = triple & 0xff;
+    }
+  }
+  return out;
+}
+
+function pgHexToBytes(s: string): Uint8Array {
+  const hex = s.slice(2);
+  if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) {
+    throw new Error('Invalid pg hex payload');
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function byteaToBase64(val: unknown): string {
+  if (val instanceof Uint8Array) {
+    return bytesToBase64(val);
+  }
+  if (ArrayBuffer.isView(val)) {
+    return bytesToBase64(new Uint8Array(val.buffer, val.byteOffset, val.byteLength));
+  }
+  if (typeof val === 'string' && val.startsWith('\\x')) {
+    return bytesToBase64(pgHexToBytes(val));
+  }
+  throw new Error('Unexpected BYTEA column representation');
+}
+
+function toIso(val: unknown): string {
+  if (val instanceof Date) {
+    return val.toISOString();
+  }
+  return new Date(String(val)).toISOString();
+}
+
+function toDateOnly(val: unknown): string | undefined {
+  if (val === null || val === undefined) {
+    return undefined;
+  }
+  if (val instanceof Date) {
+    return val.toISOString().slice(0, 10);
+  }
+  return String(val).slice(0, 10);
+}
+
+const encoder = new TextEncoder();
+
+async function sha256Bytes(input: string): Promise<Uint8Array> {
+  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(input));
+  return new Uint8Array(digest);
+}
+
+async function sha256Hex(input: string): Promise<string> {
+  const bytes = await sha256Bytes(input);
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    hex += (bytes[i] ?? 0).toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+async function constantTimeEqualStrings(a: string, b: string): Promise<boolean> {
+  const [da, db] = await Promise.all([sha256Bytes(a), sha256Bytes(b)]);
+  let diff = 0;
+  for (let i = 0; i < da.length; i++) {
+    diff |= (da[i] ?? 0) ^ (db[i] ?? 0);
+  }
+  return diff === 0;
+}
+
+function randomBase64Url(byteLength: number): string {
+  const bytes = new Uint8Array(byteLength);
+  crypto.getRandomValues(bytes);
+  return bytesToBase64(bytes)
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+}
+
+function parseCorsOrigins(raw?: readonly string[] | string): Set<string> {
+  if (!raw) {
+    return new Set();
+  }
+  const list = typeof raw === 'string' ? raw.split(',') : raw;
+  return new Set(list.map((s) => s.trim()).filter((s) => s.length > 0));
+}
+
+class HttpRouteError extends Error {
+  readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 503;
+
+  constructor(status: 400 | 401 | 403 | 404 | 409 | 413 | 503, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+interface AuthContext {
+  deviceId: string;
+  userId: string;
+  vaultId: string;
+}
+
+interface PushDeltaInput {
+  clientUpdateId: string;
+  noteId: string;
+  clientId: string;
+  payloadB64: string;
+  encrypted: boolean;
+  isSnapshot?: boolean;
+  compactUpToSeq?: number;
+  createdAt?: string;
+}
+
+interface PushRegistryInput {
+  id: string;
+  kind: 'daily' | 'card' | 'note';
+  dailyDate?: string;
+  deletedAt: string | null;
+  plainIndex?: {
+    title: string;
+    tags: string[];
+    pinned: boolean;
+    archived: boolean;
+  } | null;
+}
+
+export interface EdgeAppDeps {
+  db: SqlExecutor;
+  bootstrapSecret?: string;
+  corsOrigins?: readonly string[] | string;
+  now?: () => Date;
+}
+
+function isNonEmptyString(v: unknown): v is string {
+  return typeof v === 'string' && v.trim().length > 0;
+}
+
+function isValidNoteKind(v: unknown): v is 'daily' | 'card' | 'note' {
+  return v === 'daily' || v === 'card' || v === 'note';
+}
+
+export function createEdgeApp(deps: EdgeAppDeps): Hono {
+  const app = new Hono();
+  const allowedOrigins = parseCorsOrigins(deps.corsOrigins);
+  const nowFn = deps.now ?? (() => new Date());
+
+  // Fail-closed CORS: omit Access-Control-Allow-Origin when corsOrigins is empty/unset or origin is not allowlisted.
+  app.use('*', async (c, next) => {
+    const origin = c.req.header('Origin');
+    const isAllowed = Boolean(origin && allowedOrigins.has(origin));
+
+    if (c.req.method === 'OPTIONS') {
+      if (isAllowed && origin) {
+        c.header('Access-Control-Allow-Origin', origin);
+        c.header('Vary', 'Origin');
+        c.header('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
+        c.header(
+          'Access-Control-Allow-Headers',
+          'Content-Type, Authorization, X-Bootstrap-Secret',
+        );
+      }
+      return c.body(null, 204);
+    }
+
+    await next();
+
+    if (isAllowed && origin) {
+      c.res.headers.set('Access-Control-Allow-Origin', origin);
+      c.res.headers.set('Vary', 'Origin');
+      c.res.headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
+      c.res.headers.set(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-Bootstrap-Secret',
+      );
+    }
+  });
+
+  app.onError((err, c) => {
+    if (err instanceof HttpRouteError) {
+      return c.json({ error: err.message }, err.status);
+    }
+    return c.json({ error: 'Internal server error' }, 500);
+  });
+
+  async function authenticateBearer(c: Context): Promise<AuthContext | null> {
+    const authHeader = c.req.header('Authorization');
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      return null;
+    }
+    const token = authHeader.slice('Bearer '.length).trim();
+    if (!token) {
+      return null;
+    }
+    const tokenHash = await sha256Hex(token);
+    const rows = await deps.db.query<{
+      id: string;
+      user_id: string;
+      vault_id: string;
+    }>(
+      `SELECT id, user_id, vault_id
+       FROM edge_devices
+       WHERE token_hash = $1 AND revoked_at IS NULL
+       LIMIT 1`,
+      [tokenHash],
+    );
+    const row = rows[0];
+    if (!row) {
+      return null;
+    }
+    return {
+      deviceId: row.id,
+      userId: row.user_id,
+      vaultId: row.vault_id,
+    };
+  }
+
+  async function requireAuth(c: Context): Promise<AuthContext> {
+    const auth = await authenticateBearer(c);
+    if (!auth) {
+      throw new HttpRouteError(401, 'Unauthorized');
+    }
+    return auth;
+  }
+
+  app.get('/v1/health', async (c) => {
+    await deps.db.query('SELECT 1');
+    return c.json({ ok: true });
+  });
+
+  app.post('/v1/pair/create', async (c) => {
+    const authHeader = c.req.header('Authorization');
+    const code = randomBase64Url(18);
+    const codeHash = await sha256Hex(code);
+    const expiresAt = new Date(nowFn().getTime() + PAIR_CODE_TTL_MS).toISOString();
+
+    if (authHeader) {
+      const auth = await requireAuth(c);
+      await deps.db.query(
+        `INSERT INTO edge_pairing_codes (code_hash, user_id, vault_id, expires_at)
+         VALUES ($1, $2, $3, $4)`,
+        [codeHash, auth.userId, auth.vaultId, expiresAt],
+      );
+      return c.json({ code, vaultId: auth.vaultId, expiresAt });
+    }
+
+    const bootstrapSecret = deps.bootstrapSecret?.trim() ?? '';
+    if (!bootstrapSecret) {
+      throw new HttpRouteError(503, 'EDGE_BOOTSTRAP_SECRET is not configured');
+    }
+
+    const providedSecret = c.req.header('X-Bootstrap-Secret') ?? '';
+    if (!providedSecret || !(await constantTimeEqualStrings(providedSecret, bootstrapSecret))) {
+      throw new HttpRouteError(401, 'Invalid bootstrap secret');
+    }
+
+    let requestedVaultId: string | undefined;
+    try {
+      const body = (await c.req.json()) as { vaultId?: unknown };
+      if (body && body.vaultId !== undefined) {
+        if (!isNonEmptyString(body.vaultId)) {
+          throw new HttpRouteError(400, 'Invalid vaultId');
+        }
+        requestedVaultId = body.vaultId.trim();
+      }
+    } catch (err) {
+      if (err instanceof HttpRouteError) {
+        throw err;
+      }
+      // Empty body is valid for bootstrap
+    }
+
+    const vaultId = requestedVaultId ?? crypto.randomUUID();
+    const userId = vaultId;
+
+    await deps.db.transaction(async (tx) => {
+      const inserted = await tx.query<{ vault_id: string }>(
+        `INSERT INTO edge_vaults (vault_id, user_id)
+         VALUES ($1, $2)
+         ON CONFLICT (vault_id) DO NOTHING
+         RETURNING vault_id`,
+        [vaultId, userId],
+      );
+      if (inserted.length === 0) {
+        throw new HttpRouteError(409, 'Vault already exists');
+      }
+
+      await tx.query(
+        `INSERT INTO edge_pairing_codes (code_hash, user_id, vault_id, expires_at)
+         VALUES ($1, $2, $3, $4)`,
+        [codeHash, userId, vaultId, expiresAt],
+      );
+    });
+
+    return c.json({ code, vaultId, expiresAt });
+  });
+
+  app.post('/v1/pair/claim', async (c) => {
+    let body: { code?: unknown; deviceName?: unknown };
+    try {
+      body = (await c.req.json()) as { code?: unknown; deviceName?: unknown };
+    } catch {
+      throw new HttpRouteError(400, 'Invalid JSON body');
+    }
+
+    if (!isNonEmptyString(body.code) || !isNonEmptyString(body.deviceName)) {
+      throw new HttpRouteError(400, 'code and deviceName are required');
+    }
+
+    const codeHash = await sha256Hex(body.code.trim());
+    const deviceName = body.deviceName.trim();
+    const deviceId = crypto.randomUUID();
+    const token = randomBase64Url(32);
+    const tokenHash = await sha256Hex(token);
+    const nowIso = nowFn().toISOString();
+
+    const result = await deps.db.transaction(async (tx) => {
+      const claimed = await tx.query<{ user_id: string; vault_id: string }>(
+        `UPDATE edge_pairing_codes
+         SET used_at = $2
+         WHERE code_hash = $1 AND used_at IS NULL AND expires_at > $2
+         RETURNING user_id, vault_id`,
+        [codeHash, nowIso],
+      );
+      const claimRow = claimed[0];
+      if (!claimRow) {
+        throw new HttpRouteError(401, 'Invalid or expired pairing code');
+      }
+
+      await tx.query(
+        `INSERT INTO edge_devices (id, user_id, vault_id, name, token_hash)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [deviceId, claimRow.user_id, claimRow.vault_id, deviceName, tokenHash],
+      );
+
+      const vaults = await tx.query<{
+        e2ee_enabled: boolean;
+        kdf_salt: string | null;
+        kdf_iterations: number | null;
+        key_check: string | null;
+      }>(
+        `SELECT e2ee_enabled, kdf_salt, kdf_iterations, key_check
+         FROM edge_vaults
+         WHERE vault_id = $1 AND user_id = $2
+         LIMIT 1`,
+        [claimRow.vault_id, claimRow.user_id],
+      );
+      const v = vaults[0];
+
+      return {
+        token,
+        deviceId,
+        vaultId: claimRow.vault_id,
+        e2ee: {
+          enabled: Boolean(v?.e2ee_enabled),
+          kdfSalt: v?.kdf_salt ?? null,
+          kdfIterations: v?.kdf_iterations !== null && v?.kdf_iterations !== undefined ? Number(v.kdf_iterations) : null,
+          keyCheck: v?.key_check ?? null,
+        },
+      };
+    });
+
+    return c.json(result);
+  });
+
+  app.get('/v1/pair/devices', async (c) => {
+    const auth = await requireAuth(c);
+    const rows = await deps.db.query<{
+      id: string;
+      name: string;
+      created_at: unknown;
+      revoked_at: unknown;
+    }>(
+      `SELECT id, name, created_at, revoked_at
+       FROM edge_devices
+       WHERE user_id = $1
+       ORDER BY created_at ASC`,
+      [auth.userId],
+    );
+
+    return c.json({
+      devices: rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        createdAt: toIso(row.created_at),
+        revokedAt: row.revoked_at ? toIso(row.revoked_at) : null,
+      })),
+    });
+  });
+
+  app.post('/v1/pair/revoke', async (c) => {
+    const auth = await requireAuth(c);
+    let body: { deviceId?: unknown };
+    try {
+      body = (await c.req.json()) as { deviceId?: unknown };
+    } catch {
+      throw new HttpRouteError(400, 'Invalid JSON body');
+    }
+    if (!isNonEmptyString(body.deviceId)) {
+      throw new HttpRouteError(400, 'deviceId is required');
+    }
+
+    const updated = await deps.db.query<{ id: string }>(
+      `UPDATE edge_devices
+       SET revoked_at = NOW()
+       WHERE id = $1 AND user_id = $2
+       RETURNING id`,
+      [body.deviceId.trim(), auth.userId],
+    );
+    if (updated.length === 0) {
+      throw new HttpRouteError(404, 'Device not found');
+    }
+
+    return c.json({ ok: true });
+  });
+
+  app.get('/v1/vault', async (c) => {
+    const auth = await requireAuth(c);
+    const rows = await deps.db.query<{
+      vault_id: string;
+      e2ee_enabled: boolean;
+      kdf_salt: string | null;
+      kdf_iterations: number | null;
+      key_check: string | null;
+    }>(
+      `SELECT vault_id, e2ee_enabled, kdf_salt, kdf_iterations, key_check
+       FROM edge_vaults
+       WHERE vault_id = $1 AND user_id = $2
+       LIMIT 1`,
+      [auth.vaultId, auth.userId],
+    );
+    const v = rows[0];
+    if (!v) {
+      throw new HttpRouteError(404, 'Vault not found');
+    }
+
+    return c.json({
+      vaultId: v.vault_id,
+      e2ee: {
+        enabled: Boolean(v.e2ee_enabled),
+        kdfSalt: v.kdf_salt ?? null,
+        kdfIterations: v.kdf_iterations !== null && v.kdf_iterations !== undefined ? Number(v.kdf_iterations) : null,
+        keyCheck: v.key_check ?? null,
+      },
+    });
+  });
+
+  app.put('/v1/vault/e2ee', async (c) => {
+    const auth = await requireAuth(c);
+    let body: {
+      enabled?: unknown;
+      kdfSalt?: unknown;
+      kdfIterations?: unknown;
+      keyCheck?: unknown;
+    };
+    try {
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      throw new HttpRouteError(400, 'Invalid JSON body');
+    }
+
+    if (typeof body.enabled !== 'boolean') {
+      throw new HttpRouteError(400, 'enabled boolean is required');
+    }
+    const enabled = body.enabled;
+    const kdfSalt = body.kdfSalt === null || body.kdfSalt === undefined ? null : String(body.kdfSalt);
+    const kdfIterations =
+      body.kdfIterations === null || body.kdfIterations === undefined
+        ? null
+        : Number(body.kdfIterations);
+    const keyCheck = body.keyCheck === null || body.keyCheck === undefined ? null : String(body.keyCheck);
+
+    if (enabled) {
+      if (!kdfSalt || !keyCheck || kdfIterations === null || !Number.isInteger(kdfIterations) || kdfIterations <= 0) {
+        throw new HttpRouteError(400, 'kdfSalt, kdfIterations, and keyCheck are required when enabling E2EE');
+      }
+    }
+
+    await deps.db.transaction(async (tx) => {
+      const existing = await tx.query<{ e2ee_enabled: boolean }>(
+        `SELECT e2ee_enabled
+         FROM edge_vaults
+         WHERE vault_id = $1 AND user_id = $2
+         FOR UPDATE`,
+        [auth.vaultId, auth.userId],
+      );
+      const row = existing[0];
+      if (!row) {
+        throw new HttpRouteError(404, 'Vault not found');
+      }
+      if (row.e2ee_enabled && !enabled) {
+        throw new HttpRouteError(409, 'E2EE downgrade is not permitted');
+      }
+
+      await tx.query(
+        `UPDATE edge_vaults
+         SET e2ee_enabled = $1,
+             kdf_salt = $2,
+             kdf_iterations = $3,
+             key_check = $4,
+             updated_at = NOW()
+         WHERE vault_id = $5 AND user_id = $6`,
+        [enabled, kdfSalt, kdfIterations, keyCheck, auth.vaultId, auth.userId],
+      );
+    });
+
+    return c.json({ ok: true });
+  });
+
+  app.get('/v1/sync/pull', async (c) => {
+    const auth = await requireAuth(c);
+    const sinceRaw = c.req.query('sinceSeq') ?? '0';
+    const sinceSeq = Number(sinceRaw);
+    if (!Number.isInteger(sinceSeq) || sinceSeq < 0) {
+      throw new HttpRouteError(400, 'Invalid sinceSeq');
+    }
+
+    const updateRows = await deps.db.query<{
+      seq: unknown;
+      client_update_id: string;
+      note_id: string;
+      client_id: string;
+      payload: unknown;
+      encrypted: boolean;
+      is_snapshot: boolean;
+      created_at: unknown;
+    }>(
+      `SELECT seq, client_update_id, note_id, client_id, payload, encrypted, is_snapshot, created_at
+       FROM note_updates
+       WHERE user_id = $1 AND seq > $2
+       ORDER BY seq ASC
+       LIMIT $3`,
+      [auth.userId, sinceSeq, MAX_BATCH_SIZE + 1],
+    );
+
+    const hasMore = updateRows.length > MAX_BATCH_SIZE;
+    const pageRows = hasMore ? updateRows.slice(0, MAX_BATCH_SIZE) : updateRows;
+
+    const updates = pageRows.map((row) => ({
+      seq: Number(row.seq),
+      clientUpdateId: row.client_update_id,
+      noteId: row.note_id,
+      clientId: row.client_id,
+      payloadB64: byteaToBase64(row.payload),
+      encrypted: Boolean(row.encrypted),
+      isSnapshot: Boolean(row.is_snapshot),
+      createdAt: toIso(row.created_at),
+    }));
+
+    const noteRows = await deps.db.query<{
+      id: string;
+      kind: 'daily' | 'card' | 'note';
+      daily_date: unknown;
+      title: string | null;
+      tags: string[] | null;
+      pinned: boolean | null;
+      archived: boolean | null;
+      deleted_at: unknown;
+    }>(
+      `SELECT id, kind, daily_date, title, tags, pinned, archived, deleted_at
+       FROM notes
+       WHERE user_id = $1
+       ORDER BY updated_at ASC`,
+      [auth.userId],
+    );
+
+    const registry = noteRows.map((row) => {
+      const dailyDate = toDateOnly(row.daily_date);
+      const hasPlain =
+        row.title !== null ||
+        (Array.isArray(row.tags) && row.tags.length > 0) ||
+        row.pinned !== null ||
+        row.archived !== null;
+      return {
+        id: row.id,
+        kind: row.kind,
+        ...(dailyDate ? { dailyDate } : {}),
+        deletedAt: row.deleted_at ? toIso(row.deleted_at) : null,
+        ...(hasPlain
+          ? {
+              plainIndex: {
+                title: row.title ?? '',
+                tags: Array.isArray(row.tags) ? row.tags : [],
+                pinned: Boolean(row.pinned),
+                archived: Boolean(row.archived),
+              },
+            }
+          : {}),
+      };
+    });
+
+    let latestSeq: number;
+    if (hasMore && updates.length > 0) {
+      latestSeq = updates[updates.length - 1]?.seq ?? sinceSeq;
+    } else {
+      const maxRows = await deps.db.query<{ latest_seq: unknown }>(
+        `SELECT COALESCE(MAX(seq), 0) AS latest_seq
+         FROM note_updates
+         WHERE user_id = $1`,
+        [auth.userId],
+      );
+      latestSeq = Number(maxRows[0]?.latest_seq ?? 0);
+    }
+
+    return c.json({
+      updates,
+      registry,
+      latestSeq,
+      hasMore,
+    });
+  });
+
+  app.post('/v1/sync/push', async (c) => {
+    const auth = await requireAuth(c);
+
+    const contentLengthHeader = c.req.header('Content-Length');
+    if (contentLengthHeader) {
+      const declaredLen = Number(contentLengthHeader);
+      if (Number.isFinite(declaredLen) && declaredLen > MAX_BODY_BYTES) {
+        throw new HttpRouteError(413, 'Request body exceeds 2 MiB limit');
+      }
+    }
+
+    const rawText = await c.req.text();
+    if (encoder.encode(rawText).byteLength > MAX_BODY_BYTES) {
+      throw new HttpRouteError(413, 'Request body exceeds 2 MiB limit');
+    }
+
+    let body: { updates?: unknown; registry?: unknown };
+    try {
+      body = JSON.parse(rawText) as { updates?: unknown; registry?: unknown };
+    } catch {
+      throw new HttpRouteError(400, 'Invalid JSON body');
+    }
+
+    if (!Array.isArray(body.updates) || !Array.isArray(body.registry)) {
+      throw new HttpRouteError(400, 'updates and registry arrays are required');
+    }
+
+    if (body.updates.length > MAX_BATCH_SIZE || body.registry.length > MAX_BATCH_SIZE) {
+      throw new HttpRouteError(400, 'updates and registry batches must not exceed 500 items');
+    }
+
+    const updates = body.updates as PushDeltaInput[];
+    const registry = body.registry as PushRegistryInput[];
+
+    for (const entry of registry) {
+      if (!entry || !isNonEmptyString(entry.id) || !isValidNoteKind(entry.kind)) {
+        throw new HttpRouteError(400, 'Invalid registry entry');
+      }
+    }
+
+    for (const delta of updates) {
+      if (
+        !delta ||
+        !isNonEmptyString(delta.clientUpdateId) ||
+        !isNonEmptyString(delta.noteId) ||
+        !isNonEmptyString(delta.clientId) ||
+        typeof delta.payloadB64 !== 'string' ||
+        typeof delta.encrypted !== 'boolean'
+      ) {
+        throw new HttpRouteError(400, 'Invalid update delta');
+      }
+    }
+
+    const result = await deps.db.transaction(async (tx) => {
+      const vaultRows = await tx.query<{ e2ee_enabled: boolean }>(
+        `SELECT e2ee_enabled
+         FROM edge_vaults
+         WHERE vault_id = $1 AND user_id = $2
+         LIMIT 1`,
+        [auth.vaultId, auth.userId],
+      );
+      const e2eeEnabled = Boolean(vaultRows[0]?.e2ee_enabled);
+
+      if (e2eeEnabled) {
+        for (const delta of updates) {
+          if (!delta.encrypted) {
+            throw new HttpRouteError(409, 'Unencrypted updates are rejected when E2EE is enabled');
+          }
+        }
+        for (const entry of registry) {
+          if (entry.plainIndex !== undefined && entry.plainIndex !== null) {
+            throw new HttpRouteError(409, 'plainIndex is rejected when E2EE is enabled');
+          }
+        }
+      }
+
+      for (const entry of registry) {
+        const plain = entry.plainIndex ?? null;
+        const title = plain ? plain.title : null;
+        const tags = plain ? plain.tags : [];
+        const pinned = plain ? plain.pinned : null;
+        const archived = plain ? plain.archived : null;
+
+        const upserted = await tx.query<{ id: string }>(
+          `INSERT INTO notes (id, user_id, kind, daily_date, title, tags, pinned, archived, deleted_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
+           ON CONFLICT (id) DO UPDATE SET
+             kind = EXCLUDED.kind,
+             daily_date = EXCLUDED.daily_date,
+             title = EXCLUDED.title,
+             tags = EXCLUDED.tags,
+             pinned = EXCLUDED.pinned,
+             archived = EXCLUDED.archived,
+             deleted_at = EXCLUDED.deleted_at,
+             updated_at = NOW()
+           WHERE notes.user_id = EXCLUDED.user_id
+           RETURNING id`,
+          [
+            entry.id,
+            auth.userId,
+            entry.kind,
+            entry.dailyDate ?? null,
+            title,
+            tags,
+            pinned,
+            archived,
+            entry.deletedAt,
+          ],
+        );
+
+        if (upserted.length === 0) {
+          throw new HttpRouteError(403, 'Forbidden note ownership conflict');
+        }
+      }
+
+      const distinctNoteIds = [...new Set(updates.map((u) => u.noteId))];
+      if (distinctNoteIds.length > 0) {
+        const ownedRows = await tx.query<{ id: string }>(
+          `SELECT id
+           FROM notes
+           WHERE id = ANY($1::uuid[]) AND user_id = $2`,
+          [distinctNoteIds, auth.userId],
+        );
+        if (ownedRows.length !== distinctNoteIds.length) {
+          throw new HttpRouteError(403, 'Forbidden or missing note in updates');
+        }
+      }
+
+      const ackIds: string[] = [];
+      for (const delta of updates) {
+        let payloadBytes: Uint8Array;
+        try {
+          payloadBytes = base64ToBytes(delta.payloadB64);
+        } catch {
+          throw new HttpRouteError(400, 'Invalid payloadB64');
+        }
+
+        const inserted = await tx.query<{ seq: unknown }>(
+          `INSERT INTO note_updates (client_update_id, note_id, user_id, client_id, payload, encrypted, is_snapshot)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           ON CONFLICT (client_update_id) DO NOTHING
+           RETURNING seq`,
+          [
+            delta.clientUpdateId,
+            delta.noteId,
+            auth.userId,
+            delta.clientId,
+            payloadBytes,
+            delta.encrypted,
+            Boolean(delta.isSnapshot),
+          ],
+        );
+
+        let newSeq: number | undefined;
+        if (inserted[0]) {
+          newSeq = Number(inserted[0].seq);
+          ackIds.push(delta.clientUpdateId);
+        } else {
+          const existing = await tx.query<{ user_id: string }>(
+            `SELECT user_id
+             FROM note_updates
+             WHERE client_update_id = $1
+             LIMIT 1`,
+            [delta.clientUpdateId],
+          );
+          if (existing[0] && existing[0].user_id !== auth.userId) {
+            throw new HttpRouteError(403, 'Forbidden clientUpdateId conflict');
+          }
+          ackIds.push(delta.clientUpdateId);
+        }
+
+        if (
+          delta.isSnapshot &&
+          delta.compactUpToSeq !== undefined &&
+          Number.isInteger(delta.compactUpToSeq) &&
+          newSeq !== undefined
+        ) {
+          await tx.query(
+            `DELETE FROM note_updates
+             WHERE user_id = $1 AND note_id = $2 AND seq <= $3 AND seq < $4`,
+            [auth.userId, delta.noteId, delta.compactUpToSeq, newSeq],
+          );
+        }
+      }
+
+      const maxRows = await tx.query<{ latest_seq: unknown }>(
+        `SELECT COALESCE(MAX(seq), 0) AS latest_seq
+         FROM note_updates
+         WHERE user_id = $1`,
+        [auth.userId],
+      );
+      const latestSeq = Number(maxRows[0]?.latest_seq ?? 0);
+
+      return { ackIds, latestSeq };
+    });
+
+    return c.json(result);
+  });
+
+  return app;
+}

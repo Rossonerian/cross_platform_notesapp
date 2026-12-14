@@ -7,10 +7,27 @@ export interface BackupBannerProps {
   firstLaunchAt: string;
   onExportBackup: () => void;
   nowMs?: number;
+  lastSyncAt?: string | null;
 }
 
-export function BackupBanner({ firstLaunchAt, onExportBackup, nowMs }: BackupBannerProps) {
+function pickLaterIso(a: string | null, b: string | null): string | null {
+  if (!a) return b;
+  if (!b) return a;
+  const aMs = Date.parse(a);
+  const bMs = Date.parse(b);
+  if (Number.isNaN(aMs)) return b;
+  if (Number.isNaN(bMs)) return a;
+  return aMs >= bMs ? a : b;
+}
+
+export function BackupBanner({
+  firstLaunchAt,
+  onExportBackup,
+  nowMs,
+  lastSyncAt: lastSyncAtProp,
+}: BackupBannerProps) {
   const lastBackupAt = useUiStore((s) => s.lastBackupAt);
+  const storeLastSyncAt = useUiStore((s) => s.lastSyncAt);
   const bannerDismissedSession = useUiStore((s) => s.bannerDismissedSession);
   const dismissBannerSession = useUiStore((s) => s.dismissBannerSession);
 
@@ -18,7 +35,8 @@ export function BackupBanner({ firstLaunchAt, onExportBackup, nowMs }: BackupBan
     return null;
   }
 
-  const anchorIso = lastBackupAt ?? firstLaunchAt;
+  const effectiveLastSyncAt = lastSyncAtProp !== undefined ? lastSyncAtProp : storeLastSyncAt;
+  const anchorIso = pickLaterIso(lastBackupAt, effectiveLastSyncAt) ?? firstLaunchAt;
   if (anchorIso.length === 0) {
     return null;
   }
@@ -38,7 +56,7 @@ export function BackupBanner({ firstLaunchAt, onExportBackup, nowMs }: BackupBan
       <div>
         <strong>Backup recommended</strong>
         <p className="view-subtitle">
-          It has been over 7 days since your last backup. Export a .zip archive to keep your
+          It has been over 7 days since your last backup or sync. Export a .zip archive to keep your
           notes safe.
         </p>
       </div>

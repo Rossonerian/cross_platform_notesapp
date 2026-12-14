@@ -1,5 +1,9 @@
 import {
   DocRepo,
+  HttpSyncAdapter,
+  LocalSyncAdapter,
+  SupabaseAdapter,
+  SyncEngine,
   applyUpdate,
   dailyNoteId,
   deriveNoteMeta,
@@ -16,9 +20,14 @@ import {
   rollover,
   setDocMeta,
   toggleCarriedTask,
+  validateEdgeUrl,
   type DocStore,
+  type EdgeDeviceInfo,
   type NoteKind,
   type NoteMeta,
+  type NoteRegistryEntry,
+  type SupabaseAuthStorage,
+  type SyncStatus,
   type VaultFile,
 } from '@pebble/core';
 import * as Y from 'yjs';
@@ -31,10 +40,32 @@ const FIRST_LAUNCH_KV_KEY = 'firstLaunchAt';
 const LAST_BACKUP_KV_KEY = 'lastBackupAt';
 const SEEDED_ONCE_KV_KEY = 'seededOnce';
 const SYNC_CONFIG_KV_KEY = 'syncConfig';
+const LAST_SYNC_AT_KV_KEY = 'lastSyncAt';
+const SYNC_CURSOR_KV_KEY = 'sync:cursor';
+const SYNC_E2EE_META_KV_KEY = 'sync:e2ee:meta';
+const SYNC_OUTBOX_KV_KEY = 'sync:outbox:v1';
+const SYNC_NOTE_COUNTS_KV_KEY = 'sync:note-update-counts';
+const EDGE_TOKEN_SECURE_KEY = 'sync:edge:token';
+const EDGE_DEVICE_ID_SECURE_KEY = 'sync:edge:deviceId';
+const E2EE_KEY_SECURE_KEY = 'sync:e2ee:key';
+const SUPABASE_KEYS_KV_KEY = 'sync:supabase:keys';
 
 const IGNORED_ORIGINS = new Set(['load', 'init', 'import', 'seed', 'remote', 'meta-ts']);
 const DEBOUNCE_WRITE_MS = 500;
 const HYDRATION_BATCH_SIZE = 50;
+
+export type SyncConfig =
+  | { provider: 'edge'; url: string; deviceId?: string }
+  | { provider: 'supabase'; url: string; anonKey: string };
+
+export interface SyncStatusSnapshot {
+  status: SyncStatus;
+  lastSyncAt: string | null;
+  error: string | null;
+  syncConfig: SyncConfig | null;
+  e2eeEnabled: boolean;
+  e2eeUnlocked: boolean;
+}
 
 export interface EnsureNoteInit {
   kind: NoteKind;
@@ -50,12 +81,16 @@ export class VaultController {
   private readonly store: DocStore;
   private readonly bridge: PlatformBridge;
   private readonly now: () => Date;
+  private readonly fetchImpl?: typeof fetch;
+  private readonly syncDebounceMs?: number;
   private readonly repo: DocRepo;
 
   private readonly openDocs = new Map<string, Y.Doc>();
   private readonly observedDocs = new Map<string, () => void>();
   private readonly dirtyUpdatedAt = new Set<string>();
   private readonly indexSubscribers = new Set<(index: Record<string, NoteMeta>) => void>();
+  private readonly syncSubscribers = new Set<(snapshot: SyncStatusSnapshot) => void>();
+  private syncEngine: SyncEngine;
 
   private knownDocIds = new Set<string>();
   private metaIndex: Record<string, NoteMeta> = {};
@@ -63,16 +98,53 @@ export class VaultController {
   private vaultId = '';
   private firstLaunchAt = '';
   private lastBackupAt: string | null = null;
+  private syncConfig: SyncConfig | null = null;
+  private edgeAdapter: HttpSyncAdapter | null = null;
+  private supabaseAdapter: SupabaseAdapter | null = null;
+  private syncStatus: SyncStatus = 'disabled';
+  private lastSyncAt: string | null = null;
+  private syncError: string | null = null;
 
   private writeTimer: ReturnType<typeof setTimeout> | null = null;
   private hydrationTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
 
-  constructor(store: DocStore, bridge: PlatformBridge, now?: () => Date) {
+  constructor(
+    store: DocStore,
+    bridge: PlatformBridge,
+    now?: () => Date,
+    opts?: { fetchImpl?: typeof fetch; syncDebounceMs?: number },
+  ) {
     this.store = store;
     this.bridge = bridge;
     this.now = now ?? (() => new Date());
+    this.fetchImpl = opts?.fetchImpl;
+    this.syncDebounceMs = opts?.syncDebounceMs;
     this.repo = new DocRepo(store);
+    this.syncEngine = this.createSyncEngine();
+  }
+
+  private createSyncEngine(): SyncEngine {
+    return new SyncEngine({
+      store: this.store,
+      adapter: new LocalSyncAdapter(),
+      ...(this.syncDebounceMs !== undefined ? { debounceMs: this.syncDebounceMs } : {}),
+      isOnline: () => this.isOnline(),
+      applyRemoteUpdate: (noteId, bytes) => this.applyRemoteUpdate(noteId, bytes),
+      loadDocSnapshot: (noteId) => this.loadDocSnapshot(noteId),
+      getRegistryEntry: (noteId, encrypted) => this.getRegistryEntry(noteId, encrypted),
+      listKnownDocIds: async () => [...this.knownDocIds],
+      onStatusChange: (status, error) => {
+        this.syncStatus = status;
+        this.syncError = error ?? null;
+        this.notifySyncSubscribers();
+      },
+      onSyncSuccess: (lastSyncAt) => {
+        this.lastSyncAt = lastSyncAt;
+        void this.store.kv.set(LAST_SYNC_AT_KV_KEY, lastSyncAt);
+        this.notifySyncSubscribers();
+      },
+    });
   }
 
   async init(): Promise<void> {
@@ -111,11 +183,14 @@ export class VaultController {
     }
 
     this.lastBackupAt = await this.store.kv.get(LAST_BACKUP_KV_KEY);
+    const storedLastSyncAt = await this.store.kv.get(LAST_SYNC_AT_KV_KEY);
+    this.lastSyncAt = storedLastSyncAt && storedLastSyncAt.length > 0 ? storedLastSyncAt : null;
 
     // 3. Seed demo notes only on fresh empty vault before first seed
     const seededOnce = await this.store.kv.get(SEEDED_ONCE_KV_KEY);
-    const syncConfig = await this.store.kv.get(SYNC_CONFIG_KV_KEY);
-    if (this.knownDocIds.size === 0 && seededOnce !== 'true' && !syncConfig) {
+    const rawSyncConfig = await this.store.kv.get(SYNC_CONFIG_KV_KEY);
+    const hasSyncConfig = rawSyncConfig !== null && rawSyncConfig.length > 0;
+    if (this.knownDocIds.size === 0 && seededOnce !== 'true' && !hasSyncConfig) {
       const seedTs = this.now().toISOString();
       for (const seedNote of SEED_NOTES) {
         await this.ensureInitialized(seedNote.id, {
@@ -154,6 +229,18 @@ export class VaultController {
 
     // 6. Hydrate any knownDocIds missing from metaIndex in idle 50-doc batches
     this.scheduleIdleHydration();
+
+    // 7. Restore configured sync adapter and trigger initial sync when online & unlocked
+    if (hasSyncConfig && rawSyncConfig !== null) {
+      await this.restoreSyncAdapter(rawSyncConfig);
+      if (this.syncConfig && this.isOnline() && this.syncEngine.isUnlocked()) {
+        try {
+          await this.syncNow();
+        } catch {
+          // SyncEngine records error status and notifies subscribers
+        }
+      }
+    }
   }
 
   async ensureInitialized(id: string, init: EnsureNoteInit): Promise<Y.Doc> {
@@ -395,6 +482,7 @@ export class VaultController {
     const parsed = importVault(files, this.vaultId);
     let imported = 0;
     let skipped = files.length - parsed.length;
+    const importedIds: string[] = [];
 
     try {
       for (const { id, doc: importedDoc } of parsed) {
@@ -448,6 +536,7 @@ export class VaultController {
             this.refreshMetaIndex(id, openDoc);
           }
           imported++;
+          importedIds.push(id);
         } catch {
           skipped++;
         }
@@ -462,6 +551,22 @@ export class VaultController {
       this.metaIndexDirty = true;
       await this.flush();
       this.notifyIndexSubscribers();
+      if (this.syncConfig !== null) {
+        for (const id of importedIds) {
+          const openDoc = this.openDocs.get(id);
+          const state = openDoc ? Y.encodeStateAsUpdate(openDoc) : await this.loadDocSnapshot(id);
+          if (state && state.length > 0) {
+            await this.syncEngine.enqueueLocalUpdate(id, state);
+          }
+        }
+        if (this.isOnline() && this.syncEngine.isUnlocked()) {
+          try {
+            await this.syncNow();
+          } catch {
+            // SyncEngine records error status and notifies subscribers
+          }
+        }
+      }
     }
 
     return { imported, skipped };
@@ -498,6 +603,358 @@ export class VaultController {
     return dailyNoteId(this.vaultId, this.getTodayDate());
   }
 
+  subscribeSyncStatus(fn: (snapshot: SyncStatusSnapshot) => void): () => void {
+    this.syncSubscribers.add(fn);
+    return () => {
+      this.syncSubscribers.delete(fn);
+    };
+  }
+
+  getSyncSnapshot(): SyncStatusSnapshot {
+    return {
+      status: this.syncStatus,
+      lastSyncAt: this.lastSyncAt,
+      error: this.syncError,
+      syncConfig: this.syncConfig,
+      e2eeEnabled: this.isE2eeEnabled(),
+      e2eeUnlocked: this.isE2eeUnlocked(),
+    };
+  }
+
+  getSyncConfig(): SyncConfig | null {
+    return this.syncConfig;
+  }
+
+  isE2eeEnabled(): boolean {
+    return this.syncEngine.isE2eeEnabled();
+  }
+
+  isE2eeUnlocked(): boolean {
+    return this.syncEngine.isUnlocked();
+  }
+
+  async syncNow(): Promise<void> {
+    await this.syncEngine.syncNow();
+  }
+
+  async bootstrapEdge(url: string, secret: string, deviceName: string): Promise<void> {
+    const validatedUrl = validateEdgeUrl(url);
+    const bootstrapClient = new HttpSyncAdapter({
+      baseUrl: validatedUrl,
+      ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
+    });
+    const { code } = await bootstrapClient.bootstrapCreate(secret, this.vaultId);
+    const claimed = await bootstrapClient.claimPairCode(code, deviceName);
+
+    await this.bridge.secureStore.set(EDGE_TOKEN_SECURE_KEY, claimed.token);
+    await this.bridge.secureStore.set(EDGE_DEVICE_ID_SECURE_KEY, claimed.deviceId);
+
+    const config: SyncConfig = {
+      provider: 'edge',
+      url: validatedUrl,
+      deviceId: claimed.deviceId,
+    };
+    this.syncConfig = config;
+    await this.store.kv.set(SYNC_CONFIG_KV_KEY, JSON.stringify(config));
+
+    const adapter = new HttpSyncAdapter({
+      baseUrl: validatedUrl,
+      getToken: () => this.bridge.secureStore.get(EDGE_TOKEN_SECURE_KEY),
+      ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
+    });
+    this.edgeAdapter = adapter;
+    this.supabaseAdapter = null;
+    this.syncEngine.setAdapter(adapter);
+
+    await this.syncEngine.enqueueFullVault();
+    await this.syncNow();
+  }
+
+  async pairEdge(url: string, code: string, deviceName: string): Promise<{ e2eeEnabled: boolean }> {
+    const validatedUrl = validateEdgeUrl(url);
+    const pairClient = new HttpSyncAdapter({
+      baseUrl: validatedUrl,
+      ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
+    });
+    const claimed = await pairClient.claimPairCode(code.trim(), deviceName);
+
+    await this.bridge.secureStore.set(EDGE_TOKEN_SECURE_KEY, claimed.token);
+    await this.bridge.secureStore.set(EDGE_DEVICE_ID_SECURE_KEY, claimed.deviceId);
+
+    const config: SyncConfig = {
+      provider: 'edge',
+      url: validatedUrl,
+      deviceId: claimed.deviceId,
+    };
+    this.syncConfig = config;
+    await this.store.kv.set(SYNC_CONFIG_KV_KEY, JSON.stringify(config));
+
+    const adapter = new HttpSyncAdapter({
+      baseUrl: validatedUrl,
+      getToken: () => this.bridge.secureStore.get(EDGE_TOKEN_SECURE_KEY),
+      ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
+    });
+    this.edgeAdapter = adapter;
+    this.supabaseAdapter = null;
+    this.syncEngine.setAdapter(adapter);
+
+    await this.adoptVaultId(claimed.vaultId);
+    if (!claimed.e2ee.enabled && this.syncEngine.isUnlocked()) {
+      await this.syncNow();
+    }
+    return { e2eeEnabled: claimed.e2ee.enabled };
+  }
+
+  async sendSupabaseOtp(url: string, anonKey: string, email: string): Promise<void> {
+    const validatedUrl = validateEdgeUrl(url);
+    const adapter = new SupabaseAdapter({
+      url: validatedUrl,
+      anonKey,
+      storage: this.createSecureSupabaseStorage(),
+    });
+    await adapter.sendOtp(email);
+  }
+
+  async verifySupabaseOtp(
+    url: string,
+    anonKey: string,
+    email: string,
+    token: string,
+  ): Promise<{ e2eeEnabled: boolean }> {
+    const validatedUrl = validateEdgeUrl(url);
+    const adapter = new SupabaseAdapter({
+      url: validatedUrl,
+      anonKey,
+      storage: this.createSecureSupabaseStorage(),
+    });
+    await adapter.verifyOtp(email, token);
+    const vault = await adapter.getVault();
+
+    const config: SyncConfig = {
+      provider: 'supabase',
+      url: validatedUrl,
+      anonKey,
+    };
+    this.syncConfig = config;
+    await this.store.kv.set(SYNC_CONFIG_KV_KEY, JSON.stringify(config));
+
+    this.supabaseAdapter = adapter;
+    this.edgeAdapter = null;
+    this.syncEngine.setAdapter(adapter);
+
+    await this.adoptVaultId(vault.vaultId);
+    if (!vault.e2ee.enabled && this.syncEngine.isUnlocked()) {
+      await this.syncNow();
+    }
+    return { e2eeEnabled: vault.e2ee.enabled };
+  }
+
+  async adoptVaultId(newVaultId: string): Promise<void> {
+    const oldVaultId = this.vaultId;
+    const docIds = [...this.knownDocIds];
+
+    for (const id of docIds) {
+      let doc = this.openDocs.get(id);
+      let tempDoc: Y.Doc | null = null;
+
+      if (!doc) {
+        const updates = await this.store.loadUpdates(id);
+        if (updates.length === 0) {
+          continue;
+        }
+        tempDoc = new Y.Doc();
+        for (const update of updates) {
+          applyUpdate(tempDoc, update, 'load');
+        }
+        doc = tempDoc;
+      }
+
+      try {
+        if (!doc.getMap('meta').has('kind')) {
+          continue;
+        }
+        const docMeta = getDocMeta(doc);
+
+        if (docMeta.seed) {
+          const seedDef = SEED_NOTES.find((s) => s.id === id);
+          const isUntouched =
+            seedDef !== undefined &&
+            getBody(doc) === seedDef.body &&
+            docMeta.deletedAt === null &&
+            !docMeta.pinned &&
+            !docMeta.archived;
+
+          if (isUntouched) {
+            this.closeNote(id);
+            await this.store.deleteDoc(id);
+            this.knownDocIds.delete(id);
+            delete this.metaIndex[id];
+          }
+          continue;
+        }
+
+        if (docMeta.kind === 'daily' && docMeta.dailyDate !== undefined) {
+          const targetDailyId = dailyNoteId(newVaultId, docMeta.dailyDate);
+          if (id !== targetDailyId) {
+            const body = getBody(doc);
+            const rolloverEntries = getRollover(doc);
+            const isEmpty = body.trim().length === 0 && rolloverEntries.length === 0;
+
+            if (!isEmpty) {
+              const targetDoc = await this.ensureInitialized(targetDailyId, {
+                kind: 'daily',
+                dailyDate: docMeta.dailyDate,
+                createdAt: docMeta.createdAt || this.now().toISOString(),
+                origin: 'user',
+              });
+              targetDoc.transact(() => {
+                const targetBody = targetDoc.getText('body');
+                if (body.length > 0 && targetBody.toString().length === 0) {
+                  targetBody.insert(0, body);
+                }
+                const targetRollover = targetDoc.getMap('rollover');
+                for (const entry of rolloverEntries) {
+                  if (!targetRollover.has(entry.sourceDate)) {
+                    targetRollover.set(entry.sourceDate, entry.markdown);
+                  }
+                }
+              }, 'user');
+              this.refreshMetaIndex(targetDailyId, targetDoc);
+            }
+
+            if (oldVaultId !== newVaultId || isEmpty) {
+              this.closeNote(id);
+              await this.store.deleteDoc(id);
+              this.knownDocIds.delete(id);
+              delete this.metaIndex[id];
+            }
+          }
+        }
+      } finally {
+        if (tempDoc) {
+          tempDoc.destroy();
+        }
+      }
+    }
+
+    this.vaultId = newVaultId;
+    await this.store.kv.set(VAULT_ID_KV_KEY, newVaultId);
+    this.metaIndexDirty = true;
+    await this.flush();
+
+    await this.syncEngine.pull();
+
+    const todayDate = this.getTodayDate();
+    const todayId = dailyNoteId(newVaultId, todayDate);
+    if (!this.knownDocIds.has(todayId)) {
+      await this.ensureInitialized(todayId, {
+        kind: 'daily',
+        dailyDate: todayDate,
+        createdAt: this.now().toISOString(),
+        origin: 'init',
+      });
+    }
+
+    await this.syncEngine.enqueueFullVault();
+    this.metaIndexDirty = true;
+    await this.flush();
+    this.notifyIndexSubscribers();
+  }
+
+  async createEdgePairingCode(): Promise<{ code: string; vaultId: string; expiresAt: string }> {
+    if (!this.edgeAdapter) {
+      throw new Error('Edge sync is not configured');
+    }
+    return this.edgeAdapter.createPairCode();
+  }
+
+  async listEdgeDevices(): Promise<EdgeDeviceInfo[]> {
+    if (!this.edgeAdapter) {
+      throw new Error('Edge sync is not configured');
+    }
+    return this.edgeAdapter.listDevices();
+  }
+
+  async revokeEdgeDevice(deviceId: string): Promise<void> {
+    if (!this.edgeAdapter) {
+      throw new Error('Edge sync is not configured');
+    }
+    await this.edgeAdapter.revokeDevice(deviceId);
+  }
+
+  async enableE2ee(passphrase: string): Promise<string> {
+    const recoveryJson = await this.syncEngine.enableE2ee(passphrase);
+    this.notifySyncSubscribers();
+    return recoveryJson;
+  }
+
+  async unlockE2ee(passphrase: string): Promise<void> {
+    await this.syncEngine.unlockE2ee(passphrase);
+    this.notifySyncSubscribers();
+    if (this.syncConfig && this.isOnline()) {
+      await this.syncNow();
+    }
+  }
+
+  async unlockE2eeWithRecoveryFile(json: string): Promise<void> {
+    await this.syncEngine.unlockE2eeWithRecoveryFile(json);
+    this.notifySyncSubscribers();
+    if (this.syncConfig && this.isOnline()) {
+      await this.syncNow();
+    }
+  }
+
+  async disconnectSync(): Promise<void> {
+    if (this.edgeAdapter && this.syncConfig?.provider === 'edge' && this.syncConfig.deviceId) {
+      try {
+        await this.edgeAdapter.revokeDevice(this.syncConfig.deviceId);
+      } catch {
+        // Best-effort remote revoke
+      }
+    } else if (this.supabaseAdapter && this.syncConfig?.provider === 'supabase') {
+      try {
+        await this.supabaseAdapter.signOut();
+      } catch {
+        // Best-effort remote sign-out
+      }
+    }
+
+    await this.bridge.secureStore.del(EDGE_TOKEN_SECURE_KEY);
+    await this.bridge.secureStore.del(EDGE_DEVICE_ID_SECURE_KEY);
+    await this.bridge.secureStore.del(E2EE_KEY_SECURE_KEY);
+
+    const rawSupaKeys = await this.store.kv.get(SUPABASE_KEYS_KV_KEY);
+    if (rawSupaKeys) {
+      try {
+        const keys = JSON.parse(rawSupaKeys) as unknown;
+        if (Array.isArray(keys)) {
+          for (const key of keys) {
+            if (typeof key === 'string' && key.length > 0) {
+              await this.bridge.secureStore.del(key);
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed key list
+      }
+    }
+    await this.store.kv.set(SUPABASE_KEYS_KV_KEY, '');
+    await this.store.kv.set(SYNC_CONFIG_KV_KEY, '');
+    await this.store.kv.set(SYNC_CURSOR_KV_KEY, '');
+    await this.store.kv.set(SYNC_E2EE_META_KV_KEY, '');
+    await this.store.kv.set(SYNC_OUTBOX_KV_KEY, '');
+    await this.store.kv.set(SYNC_NOTE_COUNTS_KV_KEY, '');
+
+    this.syncEngine.dispose();
+    this.syncConfig = null;
+    this.edgeAdapter = null;
+    this.supabaseAdapter = null;
+    this.syncStatus = 'disabled';
+    this.syncError = null;
+    this.syncEngine = this.createSyncEngine();
+    this.notifySyncSubscribers();
+  }
+
   async flush(): Promise<void> {
     if (this.writeTimer !== null) {
       clearTimeout(this.writeTimer);
@@ -509,6 +966,7 @@ export class VaultController {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.syncEngine.dispose();
     if (this.hydrationTimer !== null) {
       clearTimeout(this.hydrationTimer);
       this.hydrationTimer = null;
@@ -526,6 +984,7 @@ export class VaultController {
     }
     this.openDocs.clear();
     this.indexSubscribers.clear();
+    this.syncSubscribers.clear();
   }
 
   private async runRolloverWithDoc(
@@ -608,14 +1067,23 @@ export class VaultController {
       this.notifyIndexSubscribers();
     };
 
+    const onDocUpdate = (update: Uint8Array, origin: unknown): void => {
+      if (typeof origin === 'string' && IGNORED_ORIGINS.has(origin)) {
+        return;
+      }
+      void this.syncEngine.enqueueLocalUpdate(id, update);
+    };
+
     metaMap.observe(onMeta);
     bodyText.observe(onContent);
     rolloverMap.observe(onContent);
+    doc.on('update', onDocUpdate);
 
     this.observedDocs.set(id, () => {
       metaMap.unobserve(onMeta);
       bodyText.unobserve(onContent);
       rolloverMap.unobserve(onContent);
+      doc.off('update', onDocUpdate);
     });
   }
 
@@ -735,5 +1203,201 @@ export class VaultController {
     for (const fn of this.indexSubscribers) {
       fn(snapshot);
     }
+  }
+
+  private notifySyncSubscribers(): void {
+    const snapshot = this.getSyncSnapshot();
+    for (const fn of this.syncSubscribers) {
+      fn(snapshot);
+    }
+  }
+
+  private isOnline(): boolean {
+    return typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+  }
+
+  private createSecureSupabaseStorage(): SupabaseAuthStorage {
+    const recordKey = async (key: string): Promise<void> => {
+      const raw = await this.store.kv.get(SUPABASE_KEYS_KV_KEY);
+      const keys = new Set<string>();
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw) as unknown;
+          if (Array.isArray(parsed)) {
+            for (const item of parsed) {
+              if (typeof item === 'string') {
+                keys.add(item);
+              }
+            }
+          }
+        } catch {
+          // Ignore malformed key list
+        }
+      }
+      if (!keys.has(key)) {
+        keys.add(key);
+        await this.store.kv.set(SUPABASE_KEYS_KV_KEY, JSON.stringify([...keys]));
+      }
+    };
+
+    return {
+      getItem: (key) => this.bridge.secureStore.get(key),
+      setItem: async (key, value) => {
+        await recordKey(key);
+        await this.bridge.secureStore.set(key, value);
+      },
+      removeItem: (key) => this.bridge.secureStore.del(key),
+    };
+  }
+
+  private async restoreSyncAdapter(rawConfig: string): Promise<void> {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawConfig);
+    } catch {
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object') {
+      return;
+    }
+
+    const candidate = parsed as Partial<SyncConfig>;
+    if (candidate.provider === 'edge' && typeof candidate.url === 'string') {
+      const validatedUrl = validateEdgeUrl(candidate.url);
+      this.syncConfig = {
+        provider: 'edge',
+        url: validatedUrl,
+        ...(typeof candidate.deviceId === 'string' ? { deviceId: candidate.deviceId } : {}),
+      };
+      const adapter = new HttpSyncAdapter({
+        baseUrl: validatedUrl,
+        getToken: () => this.bridge.secureStore.get(EDGE_TOKEN_SECURE_KEY),
+        ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
+      });
+      this.edgeAdapter = adapter;
+      this.supabaseAdapter = null;
+      this.syncEngine.setAdapter(adapter);
+      return;
+    }
+
+    if (
+      candidate.provider === 'supabase' &&
+      typeof candidate.url === 'string' &&
+      typeof candidate.anonKey === 'string'
+    ) {
+      const validatedUrl = validateEdgeUrl(candidate.url);
+      this.syncConfig = {
+        provider: 'supabase',
+        url: validatedUrl,
+        anonKey: candidate.anonKey,
+      };
+      const adapter = new SupabaseAdapter({
+        url: validatedUrl,
+        anonKey: candidate.anonKey,
+        storage: this.createSecureSupabaseStorage(),
+      });
+      this.supabaseAdapter = adapter;
+      this.edgeAdapter = null;
+      this.syncEngine.setAdapter(adapter);
+    }
+  }
+
+  private async applyRemoteUpdate(noteId: string, bytes: Uint8Array): Promise<void> {
+    const openDoc = this.openDocs.get(noteId);
+    if (openDoc) {
+      Y.applyUpdate(openDoc, bytes, 'remote');
+      return;
+    }
+
+    await this.store.appendUpdate(noteId, bytes);
+    this.knownDocIds.add(noteId);
+
+    const updates = await this.store.loadUpdates(noteId);
+    const tempDoc = new Y.Doc();
+    try {
+      for (const update of updates) {
+        applyUpdate(tempDoc, update, 'load');
+      }
+      this.refreshMetaIndex(noteId, tempDoc);
+    } finally {
+      tempDoc.destroy();
+    }
+
+    this.metaIndexDirty = true;
+    this.scheduleWrite();
+    this.notifyIndexSubscribers();
+  }
+
+  private async loadDocSnapshot(noteId: string): Promise<Uint8Array | null> {
+    const openDoc = this.openDocs.get(noteId);
+    if (openDoc) {
+      return encodeDoc(openDoc);
+    }
+
+    const updates = await this.store.loadUpdates(noteId);
+    if (updates.length === 0) {
+      return null;
+    }
+
+    const tempDoc = new Y.Doc();
+    try {
+      for (const update of updates) {
+        applyUpdate(tempDoc, update, 'load');
+      }
+      return encodeDoc(tempDoc);
+    } finally {
+      tempDoc.destroy();
+    }
+  }
+
+  private async getRegistryEntry(
+    noteId: string,
+    encrypted: boolean,
+  ): Promise<NoteRegistryEntry | null> {
+    let meta = this.metaIndex[noteId];
+    if (!meta) {
+      const openDoc = this.openDocs.get(noteId);
+      if (openDoc && openDoc.getMap('meta').has('kind')) {
+        meta = deriveNoteMeta(openDoc, noteId);
+        this.metaIndex[noteId] = meta;
+      } else {
+        const updates = await this.store.loadUpdates(noteId);
+        if (updates.length > 0) {
+          const tempDoc = new Y.Doc();
+          try {
+            for (const update of updates) {
+              applyUpdate(tempDoc, update, 'load');
+            }
+            if (tempDoc.getMap('meta').has('kind')) {
+              meta = deriveNoteMeta(tempDoc, noteId);
+              this.metaIndex[noteId] = meta;
+            }
+          } finally {
+            tempDoc.destroy();
+          }
+        }
+      }
+    }
+
+    if (!meta) {
+      return null;
+    }
+
+    return {
+      id: meta.id,
+      kind: meta.kind,
+      ...(meta.dailyDate !== undefined ? { dailyDate: meta.dailyDate } : {}),
+      deletedAt: meta.deletedAt,
+      ...(encrypted
+        ? {}
+        : {
+            plainIndex: {
+              title: meta.title,
+              tags: meta.tags,
+              pinned: meta.pinned,
+              archived: meta.archived,
+            },
+          }),
+    };
   }
 }

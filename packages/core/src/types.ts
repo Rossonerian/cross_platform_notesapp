@@ -23,6 +23,8 @@ export interface SyncDelta {
   clientId: string;
   payloadB64: string;
   encrypted: boolean;
+  isSnapshot?: boolean;
+  compactUpToSeq?: number;
   createdAt: string;
 }
 

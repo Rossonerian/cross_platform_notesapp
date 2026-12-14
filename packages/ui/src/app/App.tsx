@@ -5,6 +5,7 @@ import { BackupBanner } from '../components/BackupBanner';
 import { CommandPalette } from '../components/CommandPalette';
 import { Icon } from '../components/Icon';
 import { SettingsModal } from '../components/SettingsModal';
+import { SyncStatusBadge } from '../components/SyncStatusBadge';
 import type { PlatformBridge } from '../platform/bridge';
 import { useUiStore } from '../state/uiStore';
 import { useVault } from '../vault/context';
@@ -39,6 +40,9 @@ export function App({ bridge, kv }: AppProps) {
   const themeId = useUiStore((s) => s.themeId);
   const mode = useUiStore((s) => s.mode);
   const seedColor = useUiStore((s) => s.seedColor);
+  const syncStatus = useUiStore((s) => s.syncStatus);
+  const lastSyncAt = useUiStore((s) => s.lastSyncAt);
+  const syncError = useUiStore((s) => s.syncError);
   const toast = useUiStore((s) => s.toast);
 
   const setView = useUiStore((s) => s.setView);
@@ -50,11 +54,16 @@ export function App({ bridge, kv }: AppProps) {
   const setMode = useUiStore((s) => s.setMode);
   const setSeedColor = useUiStore((s) => s.setSeedColor);
   const setLastBackupAt = useUiStore((s) => s.setLastBackupAt);
+  const setSyncStatus = useUiStore((s) => s.setSyncStatus);
+  const setLastSyncAt = useUiStore((s) => s.setLastSyncAt);
+  const setSyncError = useUiStore((s) => s.setSyncError);
   const showToast = useUiStore((s) => s.showToast);
   const clearToast = useUiStore((s) => s.clearToast);
 
   const [ready, setReady] = useState(false);
   const [firstLaunchAt, setFirstLaunchAt] = useState('');
+  const [focusSyncSection, setFocusSyncSection] = useState(false);
+  const [syncSnapshot, setSyncSnapshot] = useState(() => vault.getSyncSnapshot());
 
   useEffect(() => {
     let cancelled = false;
@@ -83,15 +92,30 @@ export function App({ bridge, kv }: AppProps) {
 
       setLastBackupAt(vault.getLastBackupAt());
       setFirstLaunchAt(vault.getFirstLaunchAt());
+      const syncSnap = vault.getSyncSnapshot();
+      setSyncSnapshot(syncSnap);
+      setSyncStatus(syncSnap.status);
+      setLastSyncAt(syncSnap.lastSyncAt);
+      setSyncError(syncSnap.error);
       setReady(true);
     };
+
+    const unsubscribeSync = vault.subscribeSyncStatus((snapshot) => {
+      if (!cancelled) {
+        setSyncSnapshot(snapshot);
+        setSyncStatus(snapshot.status);
+        setLastSyncAt(snapshot.lastSyncAt);
+        setSyncError(snapshot.error);
+      }
+    });
 
     void bootstrap();
 
     return () => {
       cancelled = true;
+      unsubscribeSync();
     };
-  }, [vault, kv, setThemeId, setMode, setSeedColor, setLastBackupAt]);
+  }, [vault, kv, setThemeId, setMode, setSeedColor, setLastBackupAt, setSyncStatus, setLastSyncAt, setSyncError]);
 
   useEffect(() => {
     applyTheme(document.documentElement, themeId, mode, seedColor);
@@ -114,11 +138,22 @@ export function App({ bridge, kv }: AppProps) {
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         void vault.flush();
+      } else if (document.visibilityState === 'visible') {
+        void vault.syncNow().catch(() => {
+          // SyncEngine records error status
+        });
       }
     };
+    const onOnline = () => {
+      void vault.syncNow().catch(() => {
+        // SyncEngine records error status
+      });
+    };
     document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('online', onOnline);
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('online', onOnline);
     };
   }, [vault]);
 
@@ -237,6 +272,19 @@ export function App({ bridge, kv }: AppProps) {
     [setSelectedTag, setView],
   );
 
+  const handleSyncBadgeClick = useCallback(() => {
+    if (syncStatus === 'idle' || syncStatus === 'synced' || syncStatus === 'offline') {
+      void vault.syncNow().catch(() => {
+        // SyncEngine records error status
+      });
+      return;
+    }
+    if (syncStatus === 'disabled' || syncStatus === 'locked' || syncStatus === 'error') {
+      setFocusSyncSection(true);
+      setSettingsOpen(true);
+    }
+  }, [syncStatus, vault, setSettingsOpen]);
+
   return (
     <div className="app-shell">
       <header className="app-chrome">
@@ -273,6 +321,12 @@ export function App({ bridge, kv }: AppProps) {
         </nav>
 
         <div className="app-chrome-actions">
+          <SyncStatusBadge
+            status={syncStatus}
+            lastSyncAt={lastSyncAt}
+            error={syncError}
+            onClick={handleSyncBadgeClick}
+          />
           <button
             type="button"
             className="btn"
@@ -337,7 +391,11 @@ export function App({ bridge, kv }: AppProps) {
 
       <SettingsModal
         open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
+        focusSyncSection={focusSyncSection}
+        onClose={() => {
+          setFocusSyncSection(false);
+          setSettingsOpen(false);
+        }}
         onSelectTheme={handleSelectTheme}
         onSelectMode={handleSelectMode}
         onSelectSeedColor={handleSelectSeedColor}
@@ -345,6 +403,23 @@ export function App({ bridge, kv }: AppProps) {
         onImportFiles={() => void handleImport(false)}
         onImportFolder={() => void handleImport(true)}
         onClearDemoNotes={() => void handleClearDemoNotes()}
+        syncConfig={syncSnapshot.syncConfig}
+        e2eeEnabled={syncSnapshot.e2eeEnabled}
+        e2eeUnlocked={syncSnapshot.e2eeUnlocked}
+        onSyncNow={() => vault.syncNow()}
+        onBootstrapEdge={(url, secret, deviceName) => vault.bootstrapEdge(url, secret, deviceName)}
+        onPairEdge={(url, code, deviceName) => vault.pairEdge(url, code, deviceName)}
+        onCreateEdgePairingCode={() => vault.createEdgePairingCode()}
+        onListEdgeDevices={() => vault.listEdgeDevices()}
+        onRevokeEdgeDevice={(deviceId) => vault.revokeEdgeDevice(deviceId)}
+        onSendSupabaseOtp={(url, anonKey, email) => vault.sendSupabaseOtp(url, anonKey, email)}
+        onVerifySupabaseOtp={(url, anonKey, email, token) =>
+          vault.verifySupabaseOtp(url, anonKey, email, token)
+        }
+        onEnableE2ee={(passphrase) => vault.enableE2ee(passphrase)}
+        onUnlockE2ee={(passphrase) => vault.unlockE2ee(passphrase)}
+        onUnlockE2eeWithRecoveryFile={(json) => vault.unlockE2eeWithRecoveryFile(json)}
+        onDisconnectSync={() => vault.disconnectSync()}
       />
 
       <div role="status" aria-live="polite">

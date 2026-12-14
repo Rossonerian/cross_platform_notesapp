@@ -88,3 +88,28 @@ empty daily, body that starts with `## Carried from` but has no carried data.
 ### Trade-offs
 - Playwright E2E (`pnpm --filter @pebble/ui e2e`) runs locally rather than in `.github/workflows/ci.yml:17-21`, which runs `typecheck`, `lint`, `test`, and `build`.
 - Web folder import uses `<input webkitdirectory>` via `WebPlatformBridge`, preserving `webkitRelativePath` on `.md` files.
+
+## M2 — sync (edge-api + SupabaseAdapter + E2EE) (2026-12-14)
+
+### Changed
+- `@pebble/core`: added `SyncEngine`, `SyncQueue`, `HttpSyncAdapter`, `SupabaseAdapter` (with `SecureStore`-backed auth storage and bounded compaction prune), `LocalSyncAdapter`, and E2EE push gating when locked.
+- `@pebble/edge-api` (`apps/edge-api`): added edge-pure Hono sync & device-pairing API (`src/{db,app,index}.ts`), Node migration loader (`src/migrate.ts`), auth schema (`sql/auth.sql`), `.env.example`, deployment/smoke docs (`README.md`), and PGlite integration tests (`test/sync.test.ts`).
+- `@pebble/ui`: wired `SyncEngine` into `VaultController` (`adoptVaultId` seed/daily cleanup before `pull(0)`, pairing, E2EE passphrase & recovery file unlock, `disconnectSync`), added `SyncStatusBadge`, `SettingsModal` Sync & E2EE section, `BackupBanner` `lastSyncAt` 7-day check, unit tests (`test/sync-ui.test.ts`), and E2E + axe coverage (`e2e/app.spec.ts`).
+- Inspection fixes (ROSSO-025): push batching (<= 500 updates, ~1.5 MiB per request); module-scoped Neon pool in edge-api; `.gitignore` keeps `.env.example`; `disconnectSync()` clears sync KV state; imported notes are queued for sync; Settings re-renders on E2EE/unlock/disconnect.
+
+### Verified
+- `pnpm typecheck` 0 errors; `pnpm lint` clean; `pnpm test`: themes 24, core 97, edge-api 7 (PGlite: pairing bootstrap + single-use claim race, two-client convergence with pin/archive/delete, clientUpdateId idempotency, cross-tenant 403, CORS and batch/payload caps), ui 16 passed; `pnpm build` ok (all exit 0, run by Chief of Staff 2026-12-14).
+- `pnpm --filter @pebble/ui e2e`: 7/7 passed, including 24 axe runs and the Settings "Sync & E2EE" axe sweep (exit 0, run by Chief of Staff 2026-12-14).
+- Test Inspector PASS (ROSSO-2026-12-14-pebble-m2-sync-032); Chief Inspector APPROVE (ROSSO-...-031).
+
+### Unverified
+- **Live Neon & Supabase instances: `UNVERIFIED`** (not tested against live hosted Neon or Supabase projects in this workspace; verified locally only against PGlite/mocks).
+  - Setup, mandatory RLS activation (`sql/schema.sql:39-45`), Device-1 `curl` bootstrap, and live `\x` `BYTEA` / `ignoreDuplicates` smoke-check commands are documented in `apps/edge-api/README.md`.
+
+### Dependencies added
+- Runtime (`apps/edge-api`): `hono` `^4.7.0`, `@neondatabase/serverless` `^1.0.0`.
+- Runtime (`packages/core`): `@supabase/supabase-js` `^2.49.1`.
+- Dev (`apps/edge-api`): `@electric-sql/pglite` `^0.2.17`, `@types/node` `^26.6.12`.
+
+### Trade-offs / caveats
+- **Supabase PostgREST non-atomic compaction**: Unlike `edge-api` (which inserts the compaction snapshot and prunes superseded rows in a single Postgres transaction per `context.md:138`), `SupabaseAdapter` performs the snapshot insert and bounded prune (`lte('seq', compactUpToSeq).lt('seq', newSeq)`) as separate PostgREST HTTP requests. If the prune fails after the snapshot insert succeeds, superseded rows remain until a later compaction (CRDT-safe because Yjs merges idempotently).

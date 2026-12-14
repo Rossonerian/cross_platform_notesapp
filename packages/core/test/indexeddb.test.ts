@@ -54,6 +54,20 @@ describe('IndexedDbDocStore', () => {
     expect(rows2[0]).toEqual(new Uint8Array([3]));
   });
 
+  it('deleteDoc removes all persisted updates for a docId without affecting others', async () => {
+    const store = createStore();
+    await store.appendUpdate('doc-1', new Uint8Array([1]));
+    await store.appendUpdate('doc-1', new Uint8Array([2]));
+    await store.appendUpdate('doc-2', new Uint8Array([3]));
+
+    await store.deleteDoc('doc-1');
+    await store.deleteDoc('missing-doc');
+
+    expect(await store.loadUpdates('doc-1')).toEqual([]);
+    expect(await store.listDocIds()).toEqual(['doc-2']);
+    expect(await store.loadUpdates('doc-2')).toEqual([new Uint8Array([3])]);
+  });
+
   it('DocRepo persists edits across flush and reopen (kill-app simulation)', async () => {
     const store = createStore();
     const repo1 = new DocRepo(store);
