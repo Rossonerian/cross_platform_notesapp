@@ -52,3 +52,4 @@
 9. **macOS bundle ID warning:** Bundle identifier `dev.notesapp.app` triggers a `.app` suffix warning during macOS builds.
 10. **Import limits:** On desktop and mobile, imported `.zip` (or `.md`) files are capped at 10 MiB per file, 50 MiB uncompressed total, and 5,000 entries total.
 11. **Windows jump list:** The Windows jump list is replaced by a Start Menu `"Pebble Quick Capture"` shortcut in the NSIS installer; the `.msi` installer has no such shortcut.
+12. **SQLite plugin version:** `@capacitor-community/sqlite` 8.1.1 is built for Capacitor 8. It compiles with Capacitor 9, and the CLI warns that it may cause issues. Device behaviour is `UNVERIFIED`.

@@ -6,7 +6,7 @@ Pebble (working title) is an offline-first Markdown daily and card notes app. Th
 
 ## Requirements
 
-- Node.js >= 22 (see `.nvmrc`)
+- Node.js >= 22 (see `.nvmrc`); the mobile builds need Node.js >= 24 (Capacitor CLI 9)
 - `pnpm` 10 (`pnpm@10.34.10`)
 - **Desktop (`@pebble/desktop`):** Rust stable toolchain; on Ubuntu/Debian also `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`, and `patchelf`
 - **Android (`@pebble/mobile`):** Java 21 (Temurin) and Android SDK
