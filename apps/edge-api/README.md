@@ -16,7 +16,7 @@ Copy `.env.example` to `.env` (never commit `.env`) and configure:
 
 - `DATABASE_URL` — Neon Postgres connection string.
 - `EDGE_BOOTSTRAP_SECRET` — Shared secret required for unauthenticated Device-1 bootstrap (`POST /v1/pair/create`). If unset, unauthenticated bootstrap returns `503`.
-- `CORS_ORIGINS` — Comma-separated allowlist of origins. When empty/unset, `Access-Control-Allow-Origin` is omitted (fail-closed, never `*`).
+- `CORS_ORIGINS` — Comma-separated allowlist of origins. When empty/unset, `Access-Control-Allow-Origin` is omitted (fail-closed, never `*`). Mobile apps require `https://localhost` (Android) and `capacitor://localhost` (iOS); the desktop app requires the Tauri origins (`tauri://localhost` on macOS/Linux, `http://tauri.localhost` on Windows).
 
 ## Device-1 Bootstrap (`curl`)
 

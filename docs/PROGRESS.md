@@ -161,3 +161,45 @@ empty daily, body that starts with `## Carried from` but has no carried data.
 - **Deferred Windows Jump List vs NSIS Start Menu shortcut**: configured NSIS Start Menu `"Pebble Quick Capture"` (`--capture`) in `tauri.conf.json` instead of a custom Windows Jump List.
 - **Unsigned v0 builds**: local and CI desktop bundles are unsigned/ad-hoc for v0 (no signing secrets in CI).
 - **Opt-in `WEBKIT_DISABLE_DMABUF_RENDERER=1`**: not set unconditionally in `main.rs`; documented as an opt-in Linux runtime env workaround.
+
+## M4 — mobile (Capacitor 9) (2026-12-20)
+
+### Changed
+- `@pebble/mobile` (`apps/mobile`):
+  - `CapacitorPlatformBridge` (`src/capacitorBridge.ts`), `SqliteDocStore` (`src/sqliteDocStore.ts` via `@capacitor-community/sqlite`), `PebbleNative` TS contract (`src/pebbleNative.ts`), `src/main.tsx`, `capacitor.config.ts`, and unit tests (`test/capacitorBridge.test.ts`, `test/sqliteDocStore.test.ts`).
+  - Android (`apps/mobile/android`): `PebbleNativePlugin.kt`, `SecureStore.kt` (non-exportable AES-256-GCM key in `AndroidKeyStore`, fresh IV per write, key name bound as AAD, private `SharedPreferences`), `InboxStore.kt`, `ShareActivity.kt`, `QuickCaptureTileService.kt`, `PebbleGlanceWidget.kt` / `PebbleGlanceWidgetReceiver.kt`, `MainActivity.java`, `AndroidManifest.xml` (`android:allowBackup="false"` + `data_extraction_rules.xml` excluding all domains), `InboxStoreTest.kt`.
+  - iOS (`apps/mobile/ios`): `PebbleNativePlugin.swift`, `SecureStore.swift` (Keychain generic password with `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`), `Shared/InboxStore.swift`, `ShareExtension/ShareViewController.swift`, `Widget/PebbleWidget.swift` (`widgetURL` `notesapp://capture` only), `CaptureIntent.swift` (`AddCaptureIntent` background append and `QuickCaptureIntent` opens the app, `App` target only), `PendingCapture.swift`, `App.swift`, `CapacitorView.swift`, `PebbleViewController.swift`, `AppDelegate.swift`, `SceneDelegate.swift`.
+- `apps/edge-api/README.md`: documented mobile web origins for `CORS_ORIGINS` (`https://localhost` for Android, `capacitor://localhost` for iOS).
+- `.github/workflows/ci.yml`: added `mobile-android` (`ubuntu-24.04`, SHA-pinned `actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961` Temurin 21 + Gradle cache, `distributionSha256Sum` check, `./gradlew testDebugUnitTest assembleDebug`, `app-debug.apk` upload with `retention-days: 14`) and `mobile-ios` (`macos-latest`, `xcodebuild` unsigned `iphonesimulator` build with `-onlyUsePackageVersionsFromResolvedFile`, `retention-days: 14`).
+- `docs/adr/0002-platform-verification.md`: updated §3–5 with M4 `.d.ts`/native-error/build status vs runtime-`UNVERIFIED`, and documented `capacitor-secure-storage-plugin` rejection.
+
+### Verified
+- Run on 2026-12-20:
+  - `pnpm typecheck`, `pnpm lint`, `pnpm test`: EXIT 0 — themes 24, core 99, edge-api 7, ui 23, desktop 4, mobile 23 tests (`SqliteDocStore` also runs against a real in-memory SQLite through `node:sqlite`).
+  - `pnpm --filter @pebble/ui e2e`: EXIT 0 — 7 passed (16.8s).
+  - Mobile `vite build`: EXIT 0.
+  - Android `./gradlew testDebugUnitTest assembleDebug`: `BUILD SUCCESSFUL`, 7 JVM unit tests pass, `app-debug.apk` ~18 MB.
+  - iOS shared capture inbox: `Shared/InboxStore.swift` compiled natively on macOS with `apps/mobile/ios/InboxStoreChecks/main.swift`: 16 checks pass (Unicode line separators, corrupt lines, 50 concurrent appends, limits, deep-link parsing, encrypted widget redaction). This found and fixed a capture-loss bug: entries containing U+2028, U+2029 or U+0085 were split into corrupt lines.
+  - iOS simulator build (`App` + `ShareExtension` + `PebbleWidget`): `BUILD SUCCEEDED` (Xcode 27.3, unsigned).
+
+### Inspection
+- Chief Inspector: APPROVE (its one nit, overlapping Android exports, is fixed). Test Inspector: INSUFFICIENT, because no device, emulator or CI run exists yet; its unit-test gaps for the bridge and SQLite store are closed.
+
+### Unverified
+- **Mobile runtime behaviour (`UNVERIFIED`)**: no Android emulator/device or iOS simulator runtime/device was available here. Launch, share sheets, Quick Settings tile, widgets, App Intent, Keychain/Keystore, SAF/document picker, and SQLite on device are all `UNVERIFIED`.
+- **CI jobs (`UNVERIFIED`)**: `mobile-android` and `mobile-ios` in `.github/workflows/ci.yml` have not run yet.
+- **Device install / sideload steps**:
+  - **Android**: enable USB debugging on the device, then run `adb install -r app-debug.apk` (from `apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk` or the CI artifact).
+  - **iOS**: open `apps/mobile/ios/App/App.xcodeproj` in Xcode, choose a Team for all three targets (`App`, `ShareExtension`, `PebbleWidget`), change the bundle IDs and App Group to ones the team can register (the App Group ID also appears in `apps/mobile/ios/App/Shared/InboxStore.swift` and the three `.entitlements` files), and run on the device; free personal-team profiles expire after 7 days.
+
+### Dependencies added
+- `@capacitor/core`, `@capacitor/android`, `@capacitor/ios`, `@capacitor/cli` `9.2.0`
+- `@capacitor-community/sqlite` `8.1.1`
+- `androidx.glance:glance-appwidget` `1.2.0`
+- `compose-compiler-gradle-plugin` `2.2.10`
+- `org.json` `20250517` (test-only)
+
+### Trade-offs / deviations
+- **Rejected `capacitor-secure-storage-plugin` 0.15.0**: its Android `PasswordStorageHelper.java` constructor silently falls back to `PasswordStorageHelper_SDK16` (plain Base64 in `SharedPreferences`) if Keystore init fails. Replaced by `SecureStore.kt` / `SecureStore.swift` in `PebbleNative`.
+- **Web origins for `edge-api` `CORS_ORIGINS`**: `https://localhost` (Android) and `capacitor://localhost` (iOS).
+- **Widget deep-link scope**: `PebbleWidget` uses `widgetURL` `notesapp://capture` only; `CaptureIntent.swift` belongs to the `App` target only.

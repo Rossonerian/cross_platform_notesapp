@@ -10,6 +10,7 @@ import {
   drainCapturesInto,
   encodeDoc,
   exportVault,
+  extractTasks,
   getBody,
   getDocMeta,
   getRollover,
@@ -431,6 +432,7 @@ export class VaultController {
       await this.flush();
       this.notifyIndexSubscribers();
     }
+    await this.publishWidgetSafe();
     return result;
   }
 
@@ -468,6 +470,7 @@ export class VaultController {
     this.metaIndexDirty = true;
     await this.flush();
     await this.bridge.ackCaptureInbox?.(captures.map((c) => c.id));
+    await this.publishWidgetSafe();
     this.notifyIndexSubscribers();
     return captures.length;
   }
@@ -764,6 +767,7 @@ export class VaultController {
     if (!claimed.e2ee.enabled && this.syncEngine.isUnlocked()) {
       await this.syncNow();
     }
+    await this.publishWidgetSafe();
     return { e2eeEnabled: claimed.e2ee.enabled };
   }
 
@@ -808,6 +812,7 @@ export class VaultController {
     if (!vault.e2ee.enabled && this.syncEngine.isUnlocked()) {
       await this.syncNow();
     }
+    await this.publishWidgetSafe();
     return { e2eeEnabled: vault.e2ee.enabled };
   }
 
@@ -947,6 +952,7 @@ export class VaultController {
   async enableE2ee(passphrase: string): Promise<string> {
     const recoveryJson = await this.syncEngine.enableE2ee(passphrase);
     this.notifySyncSubscribers();
+    await this.publishWidgetSafe();
     return recoveryJson;
   }
 
@@ -956,6 +962,7 @@ export class VaultController {
     if (this.syncConfig && this.isOnline()) {
       await this.syncNow();
     }
+    await this.publishWidgetSafe();
   }
 
   async unlockE2eeWithRecoveryFile(json: string): Promise<void> {
@@ -964,6 +971,7 @@ export class VaultController {
     if (this.syncConfig && this.isOnline()) {
       await this.syncNow();
     }
+    await this.publishWidgetSafe();
   }
 
   async disconnectSync(): Promise<void> {
@@ -1015,6 +1023,7 @@ export class VaultController {
     this.syncError = null;
     this.syncEngine = this.createSyncEngine();
     this.notifySyncSubscribers();
+    await this.publishWidgetSafe();
   }
 
   async flush(): Promise<void> {
@@ -1187,6 +1196,53 @@ export class VaultController {
     if (this.metaIndexDirty) {
       this.metaIndexDirty = false;
       await this.store.kv.set(META_INDEX_KV_KEY, JSON.stringify(this.metaIndex));
+    }
+
+    await this.repo.flush();
+    await this.publishWidgetSafe();
+  }
+
+  private async publishWidgetSafe(): Promise<void> {
+    if (this.disposed) {
+      return;
+    }
+    try {
+      const date = this.getTodayDate();
+      if (this.isE2eeEnabled()) {
+        await this.bridge.publishWidgetSnapshot({
+          date,
+          tasks: [],
+          encrypted: true,
+        });
+        return;
+      }
+
+      const todayId = this.getTodayNoteId();
+      const todayDoc = this.openDocs.get(todayId);
+      if (!todayDoc || !todayDoc.getMap('meta').has('kind')) {
+        await this.bridge.publishWidgetSnapshot({ date, tasks: [] });
+        return;
+      }
+
+      const docMeta = getDocMeta(todayDoc);
+      if (docMeta.deletedAt !== null) {
+        await this.bridge.publishWidgetSnapshot({ date, tasks: [] });
+        return;
+      }
+
+      const tasks: Array<{ text: string; done: boolean }> = [];
+      for (const entry of getRollover(todayDoc)) {
+        for (const task of extractTasks(entry.markdown)) {
+          tasks.push({ text: task.text, done: task.checked });
+        }
+      }
+      for (const task of extractTasks(getBody(todayDoc))) {
+        tasks.push({ text: task.text, done: task.checked });
+      }
+
+      await this.bridge.publishWidgetSnapshot({ date, tasks });
+    } catch {
+      // Widget snapshot publishing is non-fatal
     }
   }
 

@@ -71,9 +71,10 @@ Sources: Context7 library IDs are given as `ctx7:<id>`. Registry versions were r
 - Every capture carries a UUID, so the drain is idempotent (`context.md` §8.1).
 
 **Risk / UNVERIFIED.**
-- UNVERIFIED: App Group entitlement names, the Share Extension target setup in a Capacitor iOS project, `intent-filter` details in Capacitor's `MainActivity`, `TileService` manifest entries, and Glance package versions. All need a build on each platform.
-- UNVERIFIED: whether the iOS widget can read the shared file in an App Group without a separate entitlement check. This is the risk most likely to force a design change.
-- Requires a free Apple team for device install (`GOAL.md`).
+- **M4 update (2026-12-20)**:
+  - Build & types verified: `PebbleNative` (`apps/mobile/src/pebbleNative.ts`) defines the typed TS bridge contract; Android (`ShareActivity`, `QuickCaptureTileService`, `PebbleGlanceWidget` with `androidx.glance:glance-appwidget` 1.2.0, `InboxStore.kt`) passes `./gradlew testDebugUnitTest assembleDebug` (7 JVM unit tests pass); iOS (`ShareExtension`, `PebbleWidget`, `CaptureIntent.swift` in the `App` target only, `Shared/InboxStore.swift`) passes the unsigned Xcode 27.3 `iphonesimulator` build for `App` + `ShareExtension` + `PebbleWidget`. Widget uses `widgetURL` `notesapp://capture` only.
+  - Runtime **UNVERIFIED**: no Android emulator/device or iOS simulator runtime/device was available here; launch, share sheets, Quick Settings tile, widgets, App Intent, and App Group file sharing on device are unverified.
+  - Requires a free Apple team for device install (`GOAL.md`); personal-team profiles expire after 7 days.
 
 ---
 
@@ -95,9 +96,9 @@ Sources: Context7 library IDs are given as `ctx7:<id>`. Registry versions were r
 - Store the passphrase through `setEncryptionSecret` only when needed. Store the E2EE key in the secure store (ADR section 5), never in the DB.
 
 **Risk / UNVERIFIED.**
-- UNVERIFIED: BLOB binding across the bridge. Whether `Uint8Array` binds to a BLOB parameter is not confirmed. Fallback: pass each update as a base64 string over the bridge, and decode to `Uint8Array` in `SqliteDocStore`. Store it in the `bytes` BLOB column. Test on iOS and Android with a 1 MB round-trip before relying on it.
-- UNVERIFIED: web support (`jeep-sqlite`). Web uses IndexedDB per ADR 0001, so `SqliteDocStore` is not used on web.
-- Encrypted-DB setup needs the `encryption` config flag and a device build.
+- **M4 update (2026-12-20)**:
+  - Build & types verified: `SqliteDocStore` (`apps/mobile/src/sqliteDocStore.ts`) is wired against `@capacitor-community/sqlite` 8.1.1 and passes `pnpm typecheck` and `apps/mobile` unit tests (`pnpm test`).
+  - Runtime **UNVERIFIED**: BLOB binding / base64 round-trip on iOS and Android devices, `jeep-sqlite` web path (not used on web per ADR 0001), and encrypted-DB mode on device remain unverified.
 
 ---
 
@@ -109,18 +110,19 @@ Sources: Context7 library IDs are given as `ctx7:<id>`. Registry versions were r
 - Tauri: `tauri-plugin-keyring` 0.1.0 is pre-1.0 and not in the official `plugins-workspace` list (`ctx7:/tauri-apps/plugins-workspace`, platform table). The `keyring` crate is 4.2.0 (crates.io, stable). It uses the OS credential store on each platform, which matches the spec (Keychain, Credential Manager, Secret Service).
 - Stronghold appears in the official table with `?` for mobile. It is an encrypted database, not a key store, so it is not the fit.
 - Capacitor: `@aparajita/capacitor-secure-storage` 8.0.1 declares peer `@capacitor/core ^8.0.2`. It does not match Capacitor 9 (`@capacitor/core` 9.2.0). Excluded.
-- `capacitor-secure-storage-plugin` 0.15.0 declares peer `@capacitor/core >=9.0.0`. Selected.
+- `capacitor-secure-storage-plugin` 0.15.0 declares peer `@capacitor/core >=9.0.0`. **REJECTED in M4 (source-verified)**: its Android `PasswordStorageHelper.java` constructor silently falls back to `PasswordStorageHelper_SDK16` (plain Base64 in `SharedPreferences`) if Keystore init fails, and reports success to JS, violating the fail-closed rule.
 - `@capawesome-team/capacitor-secure-preferences` has docs in Context7 (`ctx7:/capawesome-team/capacitor-plugins`: `set`, `get`, `remove`, `clear`, and `DECRYPTION_FAILED` / `KEY_INVALIDATED` errors on Android). It is not on npm under that name, so it was not selected.
 
 **Decision for Pebble.**
 - Tauri: use the `keyring` crate 4.2.0 directly, through two small Rust commands (`secure_get`, `secure_set`, `secure_del`). Do not add `tauri-plugin-keyring` 0.1.0. Tauri capabilities stay least-privilege: the commands take a fixed key namespace only.
-- Capacitor: `capacitor-secure-storage-plugin` 0.15.0, behind `PlatformBridge.secureStore`.
+- Capacitor: **replaced `capacitor-secure-storage-plugin` with `SecureStore.kt` / `SecureStore.swift` inside `PebbleNative`** (`apps/mobile/src/pebbleNative.ts`, behind `PlatformBridge.secureStore`). Missing key returns `{ value: null }` (`secureDel` on missing key succeeds); any other failure rejects with a generic error message and never falls back to plaintext.
+  - Android (`SecureStore.kt`): non-exportable AES-256-GCM key in `AndroidKeyStore`, fresh IV per write, IV + ciphertext in private `SharedPreferences`, key name bound as AAD; `android:allowBackup="false"` and `data_extraction_rules.xml` excluding all domains.
+  - iOS (`SecureStore.swift`): Keychain generic password with `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`.
 - Web: IndexedDB, with a Settings notice that tokens are not in the OS store (`context.md` §5.5).
 
 **Risk / UNVERIFIED.**
-- UNVERIFIED: the `capacitor-secure-storage-plugin` API (get, set, remove names and error codes) was not read from its docs. Read its README and check the Android/iOS error paths before wiring it.
+- **M4 update (2026-12-20)**: `PebbleNative` `.d.ts`/TS contract, generic native error rejection, and Android/iOS builds pass (`./gradlew testDebugUnitTest assembleDebug` and Xcode 27.3 `iphonesimulator` build). Runtime Keychain/Keystore behaviour on device remains **UNVERIFIED**.
 - UNVERIFIED: `keyring` 4.2.0 API shape and Linux Secret Service availability on the owner's KDE setup (a running secret service is needed).
-- Risk: a plugin at 0.x may change. Pin exact versions.
 
 ---
 

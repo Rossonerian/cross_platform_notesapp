@@ -1,0 +1,11 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Pebble</string>
+    <string name="title_activity_main">Pebble</string>
+    <string name="package_name">dev.notesapp.app</string>
+    <string name="custom_url_scheme">dev.notesapp.app</string>
+    <string name="tile_quick_capture_label">Quick Capture</string>
+    <string name="widget_description">Today\'s tasks and quick capture</string>
+    <string name="share_saved_toast">Saved to Pebble inbox</string>
+    <string name="share_error_toast">Could not save to Pebble inbox</string>
+</resources>

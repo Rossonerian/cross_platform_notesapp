@@ -434,3 +434,21 @@ body {
     padding: calc(var(--space-unit) * 3);
   }
 }
+
+[data-platform='ios'] .app-shell,
+[data-platform='android'] .app-shell {
+  padding: calc(var(--space-unit) * 4 + env(safe-area-inset-top))
+    calc(var(--space-unit) * 4 + env(safe-area-inset-right))
+    calc(var(--space-unit) * 4 + env(safe-area-inset-bottom))
+    calc(var(--space-unit) * 4 + env(safe-area-inset-left));
+}
+
+@media (max-width: 600px) {
+  [data-platform='ios'] .app-shell,
+  [data-platform='android'] .app-shell {
+    padding: calc(var(--space-unit) * 2.5 + env(safe-area-inset-top))
+      calc(var(--space-unit) * 2.5 + env(safe-area-inset-right))
+      calc(var(--space-unit) * 2.5 + env(safe-area-inset-bottom))
+      calc(var(--space-unit) * 2.5 + env(safe-area-inset-left));
+  }
+}

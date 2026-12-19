@@ -33,6 +33,7 @@ export interface PlatformBridge {
   publishWidgetSnapshot(snapshot: {
     date: string;
     tasks: Array<{ text: string; done: boolean }>;
+    encrypted?: boolean;
   }): Promise<void>;
   registerQuickCapture?(cb: (initialText?: string) => void): () => void;
   takePendingQuickCapture?(): Promise<string | null>;
