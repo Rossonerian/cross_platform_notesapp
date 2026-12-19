@@ -29,15 +29,17 @@
 
 ## Evidence
 
+"Built in CI" refers to [run 50536181253](https://github.com/Rossonerian/cross_platform_notesapp/actions/runs/50536181253) on commit `9c4bdc2`, where all six jobs passed. Its artifacts expire after 14 days.
+
 | Target | Built locally | Built in CI | Run | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| Web (`@pebble/ui`) | Yes (`pnpm build`) | CI job defined, see the Actions tab | Yes (`e2e`: 7/7 passed, 24 axe runs) | Unit + Playwright E2E verified locally. |
-| macOS (`@pebble/desktop`) | Yes (`Pebble.app`, `.dmg`) | CI job defined, see the Actions tab | Launch smoke; `--capture` CLI | CLI capture reached note storage on cold start and through a second instance. Interactive GUI, tray, shortcut, Keychain, deep link: `UNVERIFIED`. |
-| Windows (`@pebble/desktop`) | No (`UNVERIFIED`) | CI job defined, see the Actions tab | `UNVERIFIED` | Not built or run on Windows yet. |
-| Linux (`@pebble/desktop`) | No (`UNVERIFIED`) | CI job defined, see the Actions tab | `UNVERIFIED` | Not built or run on Linux yet. |
-| Android (`@pebble/mobile`) | Yes (`app-debug.apk`, 7 JVM tests) | CI job defined, see the Actions tab | `UNVERIFIED` | Not run on an Android device or emulator yet. |
-| iOS (`@pebble/mobile`) | Yes (unsigned Simulator + 16 Swift checks) | CI job defined, see the Actions tab | `UNVERIFIED` | Not run on an iOS device or Simulator runtime yet. |
-| Sync (`edge-api` + Supabase) | Yes (7 PGlite tests + core tests) | CI job defined, see the Actions tab | `UNVERIFIED` against live services | Tested with PGlite and mocks only; live Neon/Supabase `UNVERIFIED`. |
+| Web (`@pebble/ui`) | Yes (`pnpm build`) | Yes | Yes (`e2e`: 7/7 passed, 24 axe runs) | Unit + Playwright E2E verified locally and in CI. |
+| macOS (`@pebble/desktop`) | Yes (`Pebble.app`, `.dmg`) | Yes | Launch smoke; `--capture` CLI | CLI capture reached note storage on cold start and through a second instance. Interactive GUI, tray, shortcut, Keychain, deep link: `UNVERIFIED`. |
+| Windows (`@pebble/desktop`) | No | Yes (`.msi`, NSIS `.exe`) | `UNVERIFIED` | Installers built, not installed or run yet. |
+| Linux (`@pebble/desktop`) | No | Yes (`.AppImage`, `.deb`) | `UNVERIFIED` | Packages built, not installed or run yet. The `.deb` installs `/usr/bin/pebble`. |
+| Android (`@pebble/mobile`) | Yes (`app-debug.apk`, 7 JVM tests) | Yes | `UNVERIFIED` | Not run on an Android device or emulator yet. |
+| iOS (`@pebble/mobile`) | Yes (unsigned Simulator + 16 Swift checks) | Yes | `UNVERIFIED` | Not run on an iOS device or Simulator runtime yet. |
+| Sync (`edge-api` + Supabase) | Yes (7 PGlite tests + core tests) | Yes | `UNVERIFIED` against live services | Tested with PGlite and mocks only; live Neon/Supabase `UNVERIFIED`. |
 
 ## Known Issues
 

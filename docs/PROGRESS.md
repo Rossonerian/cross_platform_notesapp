@@ -222,3 +222,9 @@ empty daily, body that starts with `## Carried from` but has no carried data.
 
 ### Dependencies added
 - None.
+
+### CI results (2026-12-20)
+This replaces the earlier notes that the CI jobs had not run.
+- Run `50536181253` on `9c4bdc2`: all six jobs passed: `ci` (typecheck, lint, 180 tests, build, 7 e2e), `desktop-build` on macOS, Windows and Ubuntu 24.04, `mobile-android`, `mobile-ios`.
+- Artifacts: `.app`, `.dmg`, `.msi`, NSIS `.exe`, `.AppImage`, `.deb`, debug APK, iOS simulator app. Installing and running them on Windows, Linux, Android and iOS is still `UNVERIFIED`.
+- Fixed on the way: the mobile jobs need Node 24 (Capacitor CLI 9). The themes and ui tests failed to load below Node 26 because `@material/material-color-utilities` ships extensionless imports; Vitest now inlines it. The clean-clone check above ran on Node 26, so it had not caught this.
