@@ -107,6 +107,7 @@ export class VaultController {
 
   private writeTimer: ReturnType<typeof setTimeout> | null = null;
   private hydrationTimer: ReturnType<typeof setTimeout> | null = null;
+  private drainInFlight: Promise<number> | null = null;
   private disposed = false;
 
   constructor(
@@ -217,12 +218,7 @@ export class VaultController {
 
     // 5. Rollover from most recent prior daily note + drain capture inbox
     await this.runRolloverWithDoc(todayDoc, todayDate);
-    const captures = await this.bridge.drainCaptureInbox();
-    if (captures.length > 0) {
-      drainCapturesInto(todayDoc, captures);
-      this.refreshMetaIndex(todayId, todayDoc);
-      this.metaIndexDirty = true;
-    }
+    await this.drainInbox();
 
     await this.flush();
     this.notifyIndexSubscribers();
@@ -438,7 +434,70 @@ export class VaultController {
     return result;
   }
 
-  async exportBackupZip(): Promise<{ count: number; exportedAt: string }> {
+  async drainInbox(): Promise<number> {
+    if (this.drainInFlight !== null) {
+      return this.drainInFlight;
+    }
+    const run = this.performDrainInbox().finally(() => {
+      if (this.drainInFlight === run) {
+        this.drainInFlight = null;
+      }
+    });
+    this.drainInFlight = run;
+    return run;
+  }
+
+  private async performDrainInbox(): Promise<number> {
+    const captures = await this.bridge.drainCaptureInbox();
+    if (captures.length === 0) {
+      return 0;
+    }
+
+    const todayDate = this.getTodayDate();
+    const todayId = dailyNoteId(this.vaultId, todayDate);
+    const todayDoc = await this.ensureInitialized(todayId, {
+      kind: 'daily',
+      dailyDate: todayDate,
+      createdAt: this.now().toISOString(),
+      origin: 'init',
+    });
+    await this.runRolloverWithDoc(todayDoc, todayDate);
+
+    drainCapturesInto(todayDoc, captures);
+    this.refreshMetaIndex(todayId, todayDoc);
+    this.metaIndexDirty = true;
+    await this.flush();
+    await this.bridge.ackCaptureInbox?.(captures.map((c) => c.id));
+    this.notifyIndexSubscribers();
+    return captures.length;
+  }
+
+  async appendQuickCapture(text: string): Promise<void> {
+    const todayDate = this.getTodayDate();
+    const todayId = dailyNoteId(this.vaultId, todayDate);
+    const todayDoc = await this.ensureInitialized(todayId, {
+      kind: 'daily',
+      dailyDate: todayDate,
+      createdAt: this.now().toISOString(),
+      origin: 'init',
+    });
+    await this.runRolloverWithDoc(todayDoc, todayDate);
+
+    drainCapturesInto(todayDoc, [
+      {
+        id: globalThis.crypto.randomUUID(),
+        text,
+        capturedAt: this.now().toISOString(),
+        source: 'quick-capture',
+      },
+    ]);
+    this.refreshMetaIndex(todayId, todayDoc);
+    this.metaIndexDirty = true;
+    await this.flush();
+    this.notifyIndexSubscribers();
+  }
+
+  async exportBackupZip(): Promise<{ count: number; exportedAt: string } | null> {
     await this.flush();
 
     const docIds = await this.store.listDocIds();
@@ -464,7 +523,10 @@ export class VaultController {
 
       const files = exportVault(docs);
       const suggestedName = `pebble-backup-${localDateString(this.now())}.zip`;
-      await this.bridge.saveExport(files, suggestedName);
+      const saved = await this.bridge.saveExport(files, suggestedName);
+      if (!saved) {
+        return null;
+      }
 
       const exportedAt = this.now().toISOString();
       await this.store.kv.set(LAST_BACKUP_KV_KEY, exportedAt);

@@ -51,6 +51,7 @@ export function createWebPlatformBridge(kv: DocStore['kv']): PlatformBridge {
         anchor.remove();
         setTimeout(() => URL.revokeObjectURL(url), 0);
       }
+      return true;
     },
     async pickImport(opts) {
       const input = document.createElement('input');

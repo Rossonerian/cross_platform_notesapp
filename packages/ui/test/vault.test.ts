@@ -225,11 +225,12 @@ describe('VaultController unit & integration tests', () => {
     let exportedFiles: VaultFile[] = [];
 
     const bridge = createTestBridge(store.kv, {
-      async saveExport(files) {
+      async saveExport(files, _suggestedName) {
         if (shouldFailExport) {
           throw new Error('User cancelled or disk full');
         }
         exportedFiles = files;
+        return true;
       },
     });
 
@@ -252,6 +253,8 @@ describe('VaultController unit & integration tests', () => {
 
     shouldFailExport = false;
     const result = await controller.exportBackupZip();
+    expect(result).not.toBeNull();
+    if (!result) throw new Error('Expected exportBackupZip to return a result');
     expect(result.count).toBeGreaterThanOrEqual(5);
     expect(controller.getLastBackupAt()).toBe('2026-12-14T15:00:00.000Z');
     expect(await store.kv.get('lastBackupAt')).toBe('2026-12-14T15:00:00.000Z');
@@ -353,4 +356,116 @@ describe('VaultController unit & integration tests', () => {
 
     await controller.dispose();
   }, 30000);
+
+  it('drainInbox acks only after flush succeeds and leaves items unacked if flush throws', async () => {
+    const store = new IndexedDbDocStore();
+    const acked: string[][] = [];
+    const items = [
+      { id: 'cap-1', text: '- [ ] Inbox item 1', capturedAt: '2026-12-14T09:01:00.000Z', source: 'test' },
+      { id: 'cap-2', text: 'Quick thought', capturedAt: '2026-12-14T09:02:00.000Z', source: 'test' },
+    ];
+    const bridge = createTestBridge(store.kv, {
+      async drainCaptureInbox() {
+        return items;
+      },
+      async ackCaptureInbox(ids) {
+        acked.push(ids);
+      },
+    });
+    const controller = new VaultController(store, bridge, () => new Date('2026-12-14T09:05:00.000Z'));
+    await controller.init();
+
+    // init() drained and acked after flush
+    expect(acked).toEqual([['cap-1', 'cap-2']]);
+    const todayDoc = await controller.openNote(controller.getTodayNoteId());
+    expect(todayDoc.getText('body').toString()).toContain('- [ ] Inbox item 1');
+    expect(todayDoc.getText('body').toString()).toContain('Quick thought');
+
+    // Simulate flush() failure on next drain
+    acked.length = 0;
+    const origFlush = controller.flush.bind(controller);
+    controller.flush = async () => {
+      throw new Error('Disk full');
+    };
+    await expect(controller.drainInbox()).rejects.toThrow('Disk full');
+    expect(acked).toEqual([]);
+
+    controller.flush = origFlush;
+    await controller.dispose();
+  });
+
+  it('serializes concurrent drainInbox calls via drainInFlight', async () => {
+    const store = new IndexedDbDocStore();
+    let drainCalls = 0;
+    const holder: { fn?: () => void } = {};
+    const acked: string[][] = [];
+    const bridge = createTestBridge(store.kv, {
+      async drainCaptureInbox() {
+        drainCalls += 1;
+        if (drainCalls === 1) {
+          return [];
+        }
+        await new Promise<void>((resolve) => {
+          holder.fn = resolve;
+        });
+        return [{ id: 'cap-serial', text: 'Serial capture', capturedAt: '2026-12-14T09:10:00.000Z', source: 'test' }];
+      },
+      async ackCaptureInbox(ids) {
+        acked.push(ids);
+      },
+    });
+    const controller = new VaultController(store, bridge, () => new Date('2026-12-14T09:10:00.000Z'));
+    await controller.init();
+
+    const p1 = controller.drainInbox();
+    const p2 = controller.drainInbox();
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    expect(drainCalls).toBe(2);
+    holder.fn?.();
+
+    const [c1, c2] = await Promise.all([p1, p2]);
+    expect(c1).toBe(1);
+    expect(c2).toBe(1);
+    expect(acked).toEqual([['cap-serial']]);
+
+    await controller.dispose();
+  });
+
+  it('appendQuickCapture appends to Today and flushes', async () => {
+    const store = new IndexedDbDocStore();
+    const controller = new VaultController(
+      store,
+      createTestBridge(store.kv),
+      () => new Date('2026-12-14T11:00:00.000Z'),
+    );
+    await controller.init();
+
+    await controller.appendQuickCapture('Captured from modal');
+    const todayDoc = await controller.openNote(controller.getTodayNoteId());
+    expect(todayDoc.getText('body').toString()).toContain('Captured from modal');
+
+    await controller.dispose();
+  });
+
+  it('exportBackupZip returns null and preserves lastBackupAt when saveExport returns false', async () => {
+    const store = new IndexedDbDocStore();
+    const bridge = createTestBridge(store.kv, {
+      async saveExport() {
+        return false;
+      },
+    });
+    const controller = new VaultController(
+      store,
+      bridge,
+      () => new Date('2026-12-14T12:00:00.000Z'),
+    );
+    await controller.init();
+
+    const result = await controller.exportBackupZip();
+    expect(result).toBeNull();
+    expect(controller.getLastBackupAt()).toBeNull();
+    expect(await store.kv.get('lastBackupAt')).toBeNull();
+
+    await controller.dispose();
+  });
 });

@@ -113,3 +113,51 @@ empty daily, body that starts with `## Carried from` but has no carried data.
 
 ### Trade-offs / caveats
 - **Supabase PostgREST non-atomic compaction**: Unlike `edge-api` (which inserts the compaction snapshot and prunes superseded rows in a single Postgres transaction per `context.md:138`), `SupabaseAdapter` performs the snapshot insert and bounded prune (`lte('seq', compactUpToSeq).lt('seq', newSeq)`) as separate PostgREST HTTP requests. If the prune fails after the snapshot insert succeeds, superseded rows remain until a later compaction (CRDT-safe because Yjs merges idempotently).
+
+## M3 — desktop (Tauri v2) (2026-12-15)
+
+### Changed
+- `@pebble/core`: hardened `unzipVault` in `packages/core/src/import.ts` to reject > 5,000 entries or > 50 MiB uncompressed (with unit tests in `packages/core/test/export-import.test.ts`).
+- `@pebble/themes`: added separate `[data-theme="liquid-glass"][data-material="vibrancy"]`, `[data-material="mica"]`, and `[data-material="acrylic"]` transparency rules in `packages/themes/src/packs/liquid-glass.css` while keeping `.editor-surface` opaque.
+- `@pebble/ui`:
+  - Extracted shell-agnostic `mountPebbleApp` (`src/mount.tsx`, re-exported from `src/index.ts`); updated `PlatformBridge` (`saveExport` -> `Promise<boolean>`, `ackCaptureInbox`, `onInboxUpdated`, `takePendingQuickCapture`, `getGlobalShortcut`, `setGlobalShortcut`).
+  - Added serialized post-flush `drainInbox()` and `appendQuickCapture()` in `VaultController`, `QuickCaptureModal`, `data-platform`/`data-material` + `ui:quickCaptureShortcut` startup restore (C2/INT-8) in `App.tsx`, and Desktop shortcut settings + backend-aware E2EE storage notice in `SettingsModal.tsx`.
+- `@pebble/desktop` (`apps/desktop`):
+  - Frontend shell: Vite + Vitest config, `TauriPlatformBridge` (`src/tauriBridge.ts` with fail-closed `secureStore`, tagged `Md`/`Zip` import DTO decoding, and `test/tauriBridge.test.ts`), and `eslint.config.js` browser scoping.
+  - Tauri v2 Rust backend (`apps/desktop/src-tauri`): strict CSP + `withGlobalTauri: false` (`tauri.conf.json`), least-privilege `capabilities/default.json` (`core:default`, `core:event:allow-listen`, `core:event:allow-unlisten`), `security.rs` (key validation + 64 KiB value cap + redacted errors per C1/SEC-8), `inbox.rs` (`URL_SCHEME = "notesapp"`, `0o700` dir / `0o600` `capture-inbox.jsonl`, symlink checks, 500-entry / 1 MiB caps, crash-safe peek+ack), `material.rs` (vibrancy/Mica/Acrylic + shell-free accent lookup), `fs_io.rs` (native dialogs, symlink/containment checks, 100 MiB export / 50 MiB import caps), `lib.rs` (tray menu, single-instance + deep-link + CLI `--capture` dispatch, conflict-checked `Command+Option+N` / `Control+Alt+N` defaults), `main.rs`, and app icons (`icons/source.svg` -> `tauri icon`).
+- `.github/workflows/ci.yml`: added `permissions: { contents: read }`, `persist-credentials: false`, SHA-pinned actions (`checkout` `11d5960a`, `pnpm/action-setup` `b906affc`, `setup-node` `49933ea5`, `rust-toolchain` `e3de266d`, `upload-artifact` `ea165f8d`), and `desktop-build` matrix (`macos-latest`, `windows-latest`, `ubuntu-24.04`).
+
+### Verified
+- Run by Chief of Staff (2026-12-15T08:08Z, HEAD `7a94a0a` + working tree, macOS 27.2.1 arm64):
+  - `pnpm typecheck`: EXIT 0
+  - `pnpm lint`: EXIT 0
+  - `pnpm test`: EXIT 0 — themes 24, core 99, edge-api 7, ui 20, desktop 4 (154 passed)
+  - `pnpm build`: EXIT 0
+  - `pnpm --filter @pebble/ui e2e`: EXIT 0 — 7 passed (20.7s)
+  - `(cd apps/desktop/src-tauri && cargo test)`: EXIT 0 — 15 passed (including C1 64 KiB keychain value cap / `0o600` inbox file mode and C2 `ui:quickCaptureShortcut` persistence/fallback tests)
+  - `cargo check`: EXIT 0 (1 warning: `parse_windows_dwm_accent` never used on macOS Windows-only path)
+  - `pnpm --filter @pebble/desktop tauri build`: EXIT 0 — `Pebble.app` (12.89 MiB), `Pebble_0.1.0_aarch64.dmg` (4.53 MiB); bundle identifier `"dev.notesapp.app"` `.app` suffix warning kept per owner alignment decision
+  - Launch smoke: `open Pebble.app` -> process alive after ~5 s, no panic/crash in unified log (window content not visually inspected; visual check was interrupted before it ran)
+
+### Unverified
+- **macOS interactive GUI & OS integration (`UNVERIFIED` at runtime)** (only unsigned `.app`/`.dmg` build and 5 s launch smoke ran):
+  - Tray menu (`"Quick Capture"`, `"Open Pebble"`, `"Quit"`), global shortcut (`Command+Option+N`) + conflict UX + `ui:quickCaptureShortcut` restart persistence, `HudWindow` vibrancy, `notesapp://capture?text=hello` OS deep link, Keychain restart persistence, and native import/export dialogs:
+    - Local smoke: `open apps/desktop/src-tauri/target/release/bundle/macos/Pebble.app`, test tray/shortcut/Settings shortcut change + relaunch, run `open "notesapp://capture?text=hello"`, verify Keychain sync secret across restart, and test Settings Backup/Import dialogs.
+- **Windows desktop build & runtime (`UNVERIFIED` — CI only, not run/pushed)**:
+  - `.msi` / NSIS installer + Start Menu `"Pebble Quick Capture"` (`--capture`), Mica/Acrylic material, DWM accent (`reg.exe`), and Credential Manager persistence:
+    - Local smoke: `pnpm --filter @pebble/desktop tauri build`, install NSIS/MSI, test Start Menu Quick Capture, Mica/Acrylic + accent under Liquid Glass / Material You, and Credential Manager across restart.
+- **Linux desktop build & runtime (`UNVERIFIED` — CI only, not run/pushed)**:
+  - `.AppImage` / `.deb` build, Wayland `pebble --capture "hello"` CLI inbox append, Secret Service (GNOME Keyring / KDE Wallet) persistence, and opt-in `WEBKIT_DISABLE_DMABUF_RENDERER=1` workaround on WebKitGTK/Nvidia/Wayland:
+    - Local smoke: `pnpm --filter @pebble/desktop tauri build`, run `pebble --capture "hello"`, test Secret Service round-trip, and test launch with `WEBKIT_DISABLE_DMABUF_RENDERER=1` only if blank/glitched rendering occurs.
+
+### Dependencies added
+- Rust crates (`apps/desktop/src-tauri/Cargo.toml`): `tauri` `2.13.1` (`tray-icon`, `macos-private-api`), `tauri-build` `2`, `serde` `1` (`derive`), `serde_json` `1`, `tauri-plugin-single-instance` `2.5.5` (`deep-link`), `tauri-plugin-deep-link` `2.6.3`, `tauri-plugin-global-shortcut` `2.4.1`, `tauri-plugin-dialog` `2`, `uuid` `1` (`v4`), `window-vibrancy` `0.8.1` (`macos`/`windows` target-gated), `keyring` `4.2.0` (default v1 features after `fix-20-keyring`).
+- npm packages (`apps/desktop/package.json`): `@tauri-apps/api` `2.13.0` (runtime), `@tauri-apps/cli` `2.13.1` (dev).
+
+### Trade-offs
+- **`notesapp://` scheme vs `pebble://`**: kept `notesapp://` behind `URL_SCHEME` in `apps/desktop/src-tauri/src/inbox.rs` and `tauri.conf.json` per owner alignment override (alongside `"dev.notesapp.app"` identifier).
+- **Deferred macOS 26 `apply_liquid_glass`**: uses `window-vibrancy` `apply_vibrancy(HudWindow)` on macOS rather than private/unreleased macOS 26 liquid-glass APIs.
+- **macOS tray-menu vs popover**: native `TrayIconBuilder` menu (`"Quick Capture"`, `"Open Pebble"`, `"Quit"`) instead of a custom popover window.
+- **Deferred Windows Jump List vs NSIS Start Menu shortcut**: configured NSIS Start Menu `"Pebble Quick Capture"` (`--capture`) in `tauri.conf.json` instead of a custom Windows Jump List.
+- **Unsigned v0 builds**: local and CI desktop bundles are unsigned/ad-hoc for v0 (no signing secrets in CI).
+- **Opt-in `WEBKIT_DISABLE_DMABUF_RENDERER=1`**: not set unconditionally in `main.rs`; documented as an opt-in Linux runtime env workaround.

@@ -1,6 +1,7 @@
-import { validateEdgeUrl, type EdgeDeviceInfo } from '@pebble/core';
+import { validateEdgeUrl, type DocStore, type EdgeDeviceInfo } from '@pebble/core';
 import { THEME_IDS, THEMES, type Mode, type ThemeId } from '@pebble/themes';
 import { useEffect, useRef, useState } from 'react';
+import type { PlatformBridge } from '../platform/bridge';
 import { useUiStore } from '../state/uiStore';
 import type { SyncConfig } from '../vault/controller';
 import { Icon } from './Icon';
@@ -8,6 +9,8 @@ import { Icon } from './Icon';
 export interface SettingsModalProps {
   open: boolean;
   focusSyncSection?: boolean;
+  bridge?: PlatformBridge;
+  kv?: DocStore['kv'];
   onClose: () => void;
   onSelectTheme: (themeId: ThemeId) => void;
   onSelectMode: (mode: Mode) => void;
@@ -51,6 +54,8 @@ const MATERIAL_YOU_PRESETS: ReadonlyArray<{ label: string; hex: string }> = [
 export function SettingsModal({
   open,
   focusSyncSection = false,
+  bridge,
+  kv,
   onClose,
   onSelectTheme,
   onSelectMode,
@@ -113,6 +118,12 @@ export function SettingsModal({
   const [syncLocalError, setSyncLocalError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const [shortcutInput, setShortcutInput] = useState('');
+  const [shortcutDefault, setShortcutDefault] = useState('');
+  const [isWayland, setIsWayland] = useState(false);
+  const [shortcutError, setShortcutError] = useState<string | null>(null);
+  const [shortcutMessage, setShortcutMessage] = useState<string | null>(null);
+
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const syncSectionRef = useRef<HTMLElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -145,6 +156,27 @@ export function SettingsModal({
       target.focus();
     }
   }, [open, focusSyncSection]);
+
+  useEffect(() => {
+    if (!open || !bridge?.getGlobalShortcut) return;
+    let cancelled = false;
+    void bridge
+      .getGlobalShortcut()
+      .then((info) => {
+        if (cancelled) return;
+        setShortcutInput(info.current);
+        setShortcutDefault(info.defaultShortcut);
+        setIsWayland(info.wayland);
+        setShortcutError(null);
+        setShortcutMessage(null);
+      })
+      .catch(() => {
+        // Ignore if unsupported
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, bridge]);
 
   const runSyncAction = async (fn: () => Promise<void>): Promise<void> => {
     setBusy(true);
@@ -308,6 +340,97 @@ export function SettingsModal({
             removes local notes unless you export a .zip backup.
           </p>
         </section>
+
+        {bridge !== undefined &&
+          bridge.platform !== 'web' &&
+          (bridge.capabilities.globalShortcut || isWayland) && (
+            <section className="card" aria-label="Desktop quick capture">
+              <div className="view-header">
+                <h3 className="board-card-title">Quick Capture Shortcut</h3>
+                {shortcutDefault.length > 0 && (
+                  <span className="badge">{`Default: ${shortcutDefault}`}</span>
+                )}
+              </div>
+
+              {isWayland ? (
+                <p className="view-subtitle">
+                  Global shortcuts are not available under Wayland. Bind{' '}
+                  <code>pebble --capture</code> or open <code>notesapp://capture</code> in your
+                  compositor settings.
+                </p>
+              ) : (
+                <>
+                  <div className="view-toolbar">
+                    <input
+                      type="text"
+                      className="palette-input"
+                      aria-label="Quick capture global shortcut"
+                      placeholder={shortcutDefault || 'Command+Option+N'}
+                      value={shortcutInput}
+                      onChange={(e) => setShortcutInput(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={shortcutInput.trim().length === 0}
+                      onClick={() => {
+                        const accel = shortcutInput.trim();
+                        setShortcutError(null);
+                        setShortcutMessage(null);
+                        void (async () => {
+                          try {
+                            await bridge.setGlobalShortcut?.(accel);
+                            await kv?.set('ui:quickCaptureShortcut', accel);
+                            setShortcutMessage(`Quick capture shortcut set to ${accel}.`);
+                          } catch (err) {
+                            setShortcutError(
+                              err instanceof Error ? err.message : 'Failed to register shortcut',
+                            );
+                          }
+                        })();
+                      }}
+                    >
+                      Save Shortcut
+                    </button>
+                    {shortcutDefault.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          setShortcutError(null);
+                          setShortcutMessage(null);
+                          void (async () => {
+                            try {
+                              await bridge.setGlobalShortcut?.(shortcutDefault);
+                              await kv?.set('ui:quickCaptureShortcut', shortcutDefault);
+                              setShortcutInput(shortcutDefault);
+                              setShortcutMessage(`Reset shortcut to ${shortcutDefault}.`);
+                            } catch (err) {
+                              setShortcutError(
+                                err instanceof Error ? err.message : 'Failed to reset shortcut',
+                              );
+                            }
+                          })();
+                        }}
+                      >
+                        Reset Default
+                      </button>
+                    )}
+                  </div>
+                  {shortcutError !== null && (
+                    <p className="view-subtitle" role="alert">
+                      {shortcutError}
+                    </p>
+                  )}
+                  {shortcutMessage !== null && (
+                    <p className="view-subtitle" role="status">
+                      {shortcutMessage}
+                    </p>
+                  )}
+                </>
+              )}
+            </section>
+          )}
 
         <section
           ref={syncSectionRef}
@@ -777,10 +900,11 @@ export function SettingsModal({
           )}
 
           <p className="view-subtitle">
-            Security notice: On the web platform, credentials in secureStore are backed by browser
-            IndexedDB rather than a hardware keychain. When E2EE is enabled, note bodies are
-            encrypted, but metadata (id, kind, daily_date, timestamps) remains visible to the sync
-            server. Store your recovery file offline: anyone with the recovery file has
+            {bridge?.capabilities.secureStore
+              ? 'Security notice: On this desktop platform, credentials in secureStore are stored in the OS keychain.'
+              : 'Security notice: On the web platform, credentials in secureStore are backed by browser IndexedDB rather than a hardware keychain.'}{' '}
+            When E2EE is enabled, note bodies are encrypted, but metadata (id, kind, daily_date, timestamps) remains visible
+            to the sync server. Store your recovery file offline: anyone with the recovery file has
             passwordless decryption access to your vault.
           </p>
         </section>

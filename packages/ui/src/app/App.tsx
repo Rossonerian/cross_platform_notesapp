@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { BackupBanner } from '../components/BackupBanner';
 import { CommandPalette } from '../components/CommandPalette';
 import { Icon } from '../components/Icon';
+import { QuickCaptureModal } from '../components/QuickCaptureModal';
 import { SettingsModal } from '../components/SettingsModal';
 import { SyncStatusBadge } from '../components/SyncStatusBadge';
 import type { PlatformBridge } from '../platform/bridge';
@@ -16,6 +17,7 @@ import { TodayView } from '../views/TodayView';
 const THEME_KV_KEY = 'ui:themeId';
 const MODE_KV_KEY = 'ui:mode';
 const SEED_COLOR_KV_KEY = 'ui:seedColor';
+const QUICK_CAPTURE_SHORTCUT_KV_KEY = 'ui:quickCaptureShortcut';
 
 export interface AppProps {
   bridge: PlatformBridge;
@@ -64,30 +66,52 @@ export function App({ bridge, kv }: AppProps) {
   const [firstLaunchAt, setFirstLaunchAt] = useState('');
   const [focusSyncSection, setFocusSyncSection] = useState(false);
   const [syncSnapshot, setSyncSnapshot] = useState(() => vault.getSyncSnapshot());
+  const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
+  const [quickCaptureInitialText, setQuickCaptureInitialText] = useState('');
 
   useEffect(() => {
     let cancelled = false;
 
     const bootstrap = async () => {
       await vault.init();
-      const [storedTheme, storedMode, storedSeed] = await Promise.all([
+      const [storedTheme, storedMode, storedSeed, storedShortcut] = await Promise.all([
         kv.get(THEME_KV_KEY),
         kv.get(MODE_KV_KEY),
         kv.get(SEED_COLOR_KV_KEY),
+        kv.get(QUICK_CAPTURE_SHORTCUT_KV_KEY),
       ]);
 
       if (cancelled) return;
 
       const resolvedTheme = isThemeId(storedTheme) ? storedTheme : useUiStore.getState().themeId;
       const resolvedMode = isMode(storedMode) ? storedMode : useUiStore.getState().mode;
-      const resolvedSeed =
+      let resolvedSeed =
         storedSeed !== null && /^#[0-9a-fA-F]{6}$/.test(storedSeed)
           ? storedSeed
           : useUiStore.getState().seedColor;
 
+      if (resolvedTheme === 'material-you' && storedSeed === null) {
+        const sysSeed = await bridge.getSystemAccentSeed();
+        if (!cancelled && sysSeed !== null && /^#[0-9a-fA-F]{6}$/.test(sysSeed)) {
+          resolvedSeed = sysSeed;
+        }
+      }
+
+      if (storedShortcut !== null && storedShortcut.length > 0 && bridge.setGlobalShortcut) {
+        try {
+          await bridge.setGlobalShortcut(storedShortcut);
+        } catch {
+          // Conflict-checked Rust default remains fallback
+        }
+      }
+
+      if (cancelled) return;
+
       setThemeId(resolvedTheme);
       setMode(resolvedMode);
       setSeedColor(resolvedSeed);
+      document.documentElement.setAttribute('data-platform', bridge.platform);
+      document.documentElement.setAttribute('data-material', bridge.capabilities.windowMaterial);
       applyTheme(document.documentElement, resolvedTheme, resolvedMode, resolvedSeed);
 
       setLastBackupAt(vault.getLastBackupAt());
@@ -98,6 +122,12 @@ export function App({ bridge, kv }: AppProps) {
       setLastSyncAt(syncSnap.lastSyncAt);
       setSyncError(syncSnap.error);
       setReady(true);
+
+      const pendingCapture = await bridge.takePendingQuickCapture?.();
+      if (!cancelled && pendingCapture !== null && pendingCapture !== undefined) {
+        setQuickCaptureInitialText(pendingCapture);
+        setQuickCaptureOpen(true);
+      }
     };
 
     const unsubscribeSync = vault.subscribeSyncStatus((snapshot) => {
@@ -109,17 +139,28 @@ export function App({ bridge, kv }: AppProps) {
       }
     });
 
+    const unsubscribeQuickCapture = bridge.registerQuickCapture?.((initialText) => {
+      if (!cancelled) {
+        setQuickCaptureInitialText(initialText ?? '');
+        setQuickCaptureOpen(true);
+      }
+    });
+
     void bootstrap();
 
     return () => {
       cancelled = true;
       unsubscribeSync();
+      unsubscribeQuickCapture?.();
     };
-  }, [vault, kv, setThemeId, setMode, setSeedColor, setLastBackupAt, setSyncStatus, setLastSyncAt, setSyncError]);
+  }, [vault, bridge, kv, setThemeId, setMode, setSeedColor, setLastBackupAt, setSyncStatus, setLastSyncAt, setSyncError]);
 
   useEffect(() => {
+    document.documentElement.setAttribute('data-platform', bridge.platform);
+    document.documentElement.setAttribute('data-material', bridge.capabilities.windowMaterial);
     applyTheme(document.documentElement, themeId, mode, seedColor);
-  }, [themeId, mode, seedColor]);
+    void bridge.setWindowMaterial(bridge.capabilities.windowMaterial);
+  }, [bridge, themeId, mode, seedColor]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -135,14 +176,23 @@ export function App({ bridge, kv }: AppProps) {
   }, [setPaletteOpen]);
 
   useEffect(() => {
+    const drain = () => {
+      void vault.drainInbox().catch(() => {
+        // Leave unacked for next retry
+      });
+    };
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         void vault.flush();
       } else if (document.visibilityState === 'visible') {
+        drain();
         void vault.syncNow().catch(() => {
           // SyncEngine records error status
         });
       }
+    };
+    const onFocus = () => {
+      drain();
     };
     const onOnline = () => {
       void vault.syncNow().catch(() => {
@@ -150,12 +200,18 @@ export function App({ bridge, kv }: AppProps) {
       });
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('focus', onFocus);
     window.addEventListener('online', onOnline);
+    const unsubscribeInbox = bridge.onInboxUpdated?.(() => {
+      drain();
+    });
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focus', onFocus);
       window.removeEventListener('online', onOnline);
+      unsubscribeInbox?.();
     };
-  }, [vault]);
+  }, [vault, bridge]);
 
   useEffect(() => {
     if (toast === null) return;
@@ -171,8 +227,15 @@ export function App({ bridge, kv }: AppProps) {
     (nextTheme: ThemeId) => {
       setThemeId(nextTheme);
       void kv.set(THEME_KV_KEY, nextTheme);
+      if (nextTheme === 'material-you') {
+        void bridge.getSystemAccentSeed().then((sysSeed) => {
+          if (sysSeed !== null && /^#[0-9a-fA-F]{6}$/.test(sysSeed)) {
+            setSeedColor(sysSeed);
+          }
+        });
+      }
     },
-    [setThemeId, kv],
+    [bridge, setThemeId, setSeedColor, kv],
   );
 
   const handleSelectMode = useCallback(
@@ -193,11 +256,14 @@ export function App({ bridge, kv }: AppProps) {
 
   const handleExportBackup = useCallback(async () => {
     try {
-      const { count, exportedAt } = await vault.exportBackupZip();
-      setLastBackupAt(exportedAt);
+      const result = await vault.exportBackupZip();
+      if (result === null) {
+        return;
+      }
+      setLastBackupAt(result.exportedAt);
       showToast({
         kind: 'info',
-        text: `Exported ${count} ${count === 1 ? 'note' : 'notes'} to backup.`,
+        text: `Exported ${result.count} ${result.count === 1 ? 'note' : 'notes'} to backup.`,
       });
     } catch {
       showToast({
@@ -392,6 +458,8 @@ export function App({ bridge, kv }: AppProps) {
       <SettingsModal
         open={settingsOpen}
         focusSyncSection={focusSyncSection}
+        bridge={bridge}
+        kv={kv}
         onClose={() => {
           setFocusSyncSection(false);
           setSettingsOpen(false);
@@ -420,6 +488,16 @@ export function App({ bridge, kv }: AppProps) {
         onUnlockE2ee={(passphrase) => vault.unlockE2ee(passphrase)}
         onUnlockE2eeWithRecoveryFile={(json) => vault.unlockE2eeWithRecoveryFile(json)}
         onDisconnectSync={() => vault.disconnectSync()}
+      />
+
+      <QuickCaptureModal
+        open={quickCaptureOpen}
+        initialText={quickCaptureInitialText}
+        onSubmit={(text) => vault.appendQuickCapture(text)}
+        onClose={() => {
+          setQuickCaptureOpen(false);
+          setQuickCaptureInitialText('');
+        }}
       />
 
       <div role="status" aria-live="polite">

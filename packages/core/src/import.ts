@@ -156,15 +156,43 @@ export function importVault(
   return result;
 }
 
+const MAX_ZIP_ENTRIES = 5_000;
+const MAX_ZIP_UNCOMPRESSED_BYTES = 50 * 1024 * 1024;
+
 /**
  * Extract Markdown files from a zip archive while filtering out directories,
  * non-`.md` files, `__MACOSX/` metadata, and path-traversal entries.
  */
 export function unzipVault(bytes: Uint8Array): VaultFile[] {
-  const entries = unzipSync(bytes);
+  let entryCount = 0;
+  let declaredBytes = 0;
+
+  const entries = unzipSync(bytes, {
+    filter(file) {
+      entryCount += 1;
+      if (entryCount > MAX_ZIP_ENTRIES) {
+        throw new Error(`Zip archive exceeds maximum entry count (${MAX_ZIP_ENTRIES})`);
+      }
+      declaredBytes += file.originalSize;
+      if (declaredBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
+        throw new Error(
+          `Zip archive exceeds maximum uncompressed size (${MAX_ZIP_UNCOMPRESSED_BYTES} bytes)`,
+        );
+      }
+      return true;
+    },
+  });
+
+  let totalBytes = 0;
   const files: VaultFile[] = [];
 
   for (const [rawPath, contentBytes] of Object.entries(entries)) {
+    totalBytes += contentBytes.byteLength;
+    if (totalBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
+      throw new Error(
+        `Zip archive exceeds maximum uncompressed size (${MAX_ZIP_UNCOMPRESSED_BYTES} bytes)`,
+      );
+    }
     if (rawPath.endsWith('/')) continue;
     if (rawPath.startsWith('/')) continue;
     if (rawPath.includes('..')) continue;

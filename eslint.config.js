@@ -18,7 +18,7 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    ignores: ['packages/ui/src/**'],
+    ignores: ['packages/ui/src/**', 'apps/desktop/src/**'],
     languageOptions: {
       globals: {
         ...globals.node,
@@ -26,7 +26,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['packages/ui/src/**'],
+    files: ['packages/ui/src/**', 'apps/desktop/src/**'],
     languageOptions: {
       globals: {
         ...globals.browser,

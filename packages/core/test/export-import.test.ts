@@ -281,4 +281,24 @@ describe('unzipVault', () => {
     const extracted = unzipVault(maliciousZip);
     expect(extracted).toEqual([{ path: 'notes/good.md', content: '# Good' }]);
   });
+
+  it('throws when entry count exceeds 5,000', () => {
+    const entries: Record<string, Uint8Array> = {};
+    const payload = strToU8('a');
+    for (let i = 0; i < 5_001; i++) {
+      entries[`notes/n-${i}.md`] = payload;
+    }
+    const oversizedZip = zipSync(entries, { level: 0 });
+    expect(() => unzipVault(oversizedZip)).toThrow(/entry count/i);
+  });
+
+  it('throws when uncompressed size exceeds 50 MiB', () => {
+    const oversizedZip = zipSync(
+      {
+        'notes/big.md': new Uint8Array(50 * 1024 * 1024 + 1),
+      },
+      { level: 1 },
+    );
+    expect(() => unzipVault(oversizedZip)).toThrow(/uncompressed size/i);
+  });
 });
