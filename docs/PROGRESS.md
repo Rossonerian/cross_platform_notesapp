@@ -158,7 +158,7 @@ empty daily, body that starts with `## Carried from` but has no carried data.
 - **`notesapp://` scheme vs `pebble://`**: kept `notesapp://` behind `URL_SCHEME` in `apps/desktop/src-tauri/src/inbox.rs` and `tauri.conf.json` per owner alignment override (alongside `"dev.notesapp.app"` identifier).
 - **Deferred macOS 26 `apply_liquid_glass`**: uses `window-vibrancy` `apply_vibrancy(HudWindow)` on macOS rather than private/unreleased macOS 26 liquid-glass APIs.
 - **macOS tray-menu vs popover**: native `TrayIconBuilder` menu (`"Quick Capture"`, `"Open Pebble"`, `"Quit"`) instead of a custom popover window.
-- **Deferred Windows Jump List vs NSIS Start Menu shortcut**: configured NSIS Start Menu `"Pebble Quick Capture"` (`--capture`) in `tauri.conf.json` instead of a custom Windows Jump List.
+- **Deferred Windows Jump List vs NSIS Start Menu shortcut**: M3 set only `startMenuFolder` in `tauri.conf.json`, so the shortcut did not exist; it was added in M5 through `windows/hooks.nsh` (NSIS installer only, not the `.msi`) and is `UNVERIFIED` until run on Windows.
 - **Unsigned v0 builds**: local and CI desktop bundles are unsigned/ad-hoc for v0 (no signing secrets in CI).
 - **Opt-in `WEBKIT_DISABLE_DMABUF_RENDERER=1`**: not set unconditionally in `main.rs`; documented as an opt-in Linux runtime env workaround.
 
@@ -203,3 +203,22 @@ empty daily, body that starts with `## Carried from` but has no carried data.
 - **Rejected `capacitor-secure-storage-plugin` 0.15.0**: its Android `PasswordStorageHelper.java` constructor silently falls back to `PasswordStorageHelper_SDK16` (plain Base64 in `SharedPreferences`) if Keystore init fails. Replaced by `SecureStore.kt` / `SecureStore.swift` in `PebbleNative`.
 - **Web origins for `edge-api` `CORS_ORIGINS`**: `https://localhost` (Android) and `capacitor://localhost` (iOS).
 - **Widget deep-link scope**: `PebbleWidget` uses `widgetURL` `notesapp://capture` only; `CaptureIntent.swift` belongs to the `App` target only.
+
+## M5 — release docs and builds (2026-12-20)
+
+### Changed
+- Added `README.md`, `docs/TESTING.md` (manual plan per platform) and `docs/PLATFORM_MATRIX.md` (feature matrix, evidence table, known issues).
+- `apps/desktop/src-tauri/tauri.conf.json`: `mainBinaryName: "pebble"`. The spec and the in-app Wayland hint say `pebble --capture`, but the binary shipped as `pebble-desktop`.
+- `apps/desktop/src-tauri/windows/hooks.nsh`: NSIS Start Menu shortcut "Pebble Quick Capture" (`--capture`), which M3 had reported but not created.
+
+### Verified
+- Clean clone of `447cf79`: `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm lint`, `pnpm test` (themes 24, core 99, edge-api 7, ui 23, desktop 4, mobile 23 = 180), `pnpm build`: all EXIT 0.
+- `pnpm --filter @pebble/desktop tauri build`: EXIT 0, `Pebble.app` and `Pebble_0.1.0_aarch64.dmg`, executable `Contents/MacOS/pebble`.
+- macOS CLI capture, run in a throwaway home folder: `pebble --capture "hello-cli"` on a cold start wrote the inbox, the app drained it (inbox file 0 bytes) and the text was found in the WebKit IndexedDB file. A second `pebble --capture "second-instance"` exited and forwarded its arguments to the running app.
+- Chief Inspector: CHANGES_REQUESTED (7 findings, all fixed), then APPROVE.
+
+### Unverified
+- The NSIS shortcut, and everything marked `UNVERIFIED` in `docs/PLATFORM_MATRIX.md`. `docs/TESTING.md` has the steps for each.
+
+### Dependencies added
+- None.
