@@ -1,7 +1,7 @@
 import { validateEdgeUrl, type DocStore, type EdgeDeviceInfo } from '@pebble/core';
 import { THEME_IDS, THEMES, type Mode, type ThemeId } from '@pebble/themes';
 import { useEffect, useRef, useState } from 'react';
-import type { PlatformBridge } from '../platform/bridge';
+import type { Platform, PlatformBridge } from '../platform/bridge';
 import { useUiStore } from '../state/uiStore';
 import type { SyncConfig } from '../vault/controller';
 import { Icon } from './Icon';
@@ -51,6 +51,52 @@ const MATERIAL_YOU_PRESETS: ReadonlyArray<{ label: string; hex: string }> = [
   { label: 'Amber', hex: '#8f4c00' },
 ];
 
+function defaultDeviceName(platform: Platform | undefined): string {
+  switch (platform) {
+    case 'ios':
+      return 'iOS Device';
+    case 'android':
+      return 'Android Device';
+    case 'macos':
+      return 'Mac';
+    case 'windows':
+      return 'Windows PC';
+    case 'linux':
+      return 'Linux Desktop';
+    default:
+      return 'Web Browser';
+  }
+}
+
+function localStorageNotice(platform: Platform | undefined): string {
+  switch (platform) {
+    case 'ios':
+    case 'android':
+      return "Notes are stored locally in this device's SQLite database. Uninstalling the app removes local notes unless you export a .zip backup.";
+    case 'macos':
+    case 'windows':
+    case 'linux':
+      return 'Notes are stored locally on this device. Removing app data deletes local notes unless you export a .zip backup.';
+    default:
+      return "Notes are stored locally in this browser's IndexedDB. Clearing browser site data removes local notes unless you export a .zip backup.";
+  }
+}
+
+function securityNotice(platform: Platform | undefined): string {
+  switch (platform) {
+    case 'ios':
+      return 'Security notice: On iOS, credentials in secureStore are stored in the iOS Keychain.';
+    case 'android':
+      return 'Security notice: On Android, credentials in secureStore are stored in the Android Keystore.';
+    case 'macos':
+    case 'windows':
+    case 'linux':
+      return 'Security notice: On this desktop platform, credentials in secureStore are stored in the OS keychain.';
+    default:
+      return 'Security notice: On the web platform, credentials in secureStore are backed by browser IndexedDB rather than a hardware keychain.';
+  }
+}
+
 export function SettingsModal({
   open,
   focusSyncSection = false,
@@ -95,7 +141,7 @@ export function SettingsModal({
     syncConfig?.provider === 'edge' ? syncConfig.url : '',
   );
   const [bootstrapSecret, setBootstrapSecret] = useState('');
-  const [deviceName, setDeviceName] = useState('Web Browser');
+  const [deviceName, setDeviceName] = useState(() => defaultDeviceName(bridge?.platform));
   const [pairCodeInput, setPairCodeInput] = useState('');
   const [generatedCode, setGeneratedCode] = useState<string | null>(null);
   const [devices, setDevices] = useState<EdgeDeviceInfo[]>([]);
@@ -335,10 +381,7 @@ export function SettingsModal({
             </button>
           </div>
 
-          <p className="view-subtitle">
-            Notes are stored locally in this browser&apos;s IndexedDB. Clearing browser site data
-            removes local notes unless you export a .zip backup.
-          </p>
+          <p className="view-subtitle">{localStorageNotice(bridge?.platform)}</p>
         </section>
 
         {bridge !== undefined &&
@@ -900,9 +943,7 @@ export function SettingsModal({
           )}
 
           <p className="view-subtitle">
-            {bridge?.capabilities.secureStore
-              ? 'Security notice: On this desktop platform, credentials in secureStore are stored in the OS keychain.'
-              : 'Security notice: On the web platform, credentials in secureStore are backed by browser IndexedDB rather than a hardware keychain.'}{' '}
+            {securityNotice(bridge?.platform)}{' '}
             When E2EE is enabled, note bodies are encrypted, but metadata (id, kind, daily_date, timestamps) remains visible
             to the sync server. Store your recovery file offline: anyone with the recovery file has
             passwordless decryption access to your vault.

@@ -1,3 +1,4 @@
+import 'katex/dist/katex.min.css';
 import { defaultKeymap } from '@codemirror/commands';
 import { searchKeymap } from '@codemirror/search';
 import { Compartment, EditorState } from '@codemirror/state';

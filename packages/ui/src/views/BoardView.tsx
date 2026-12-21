@@ -1,6 +1,6 @@
 import type { NoteMeta } from '@pebble/core';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Icon } from '../components/Icon';
 import { useUiStore } from '../state/uiStore';
 import { useVault, useVaultIndex } from '../vault/context';
@@ -37,13 +37,13 @@ export function BoardView({ onOpenNote }: BoardViewProps) {
   const setSelectedTag = useUiStore((s) => s.setSelectedTag);
 
   const [showArchived, setShowArchived] = useState(false);
+  const [showDeleted, setShowDeleted] = useState(false);
   const [columns, setColumns] = useState(3);
-  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    setColumns(columnsForWidth(el.clientWidth));
+    if (!scrollEl) return;
+    setColumns(columnsForWidth(scrollEl.clientWidth));
 
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver((entries) => {
@@ -51,22 +51,27 @@ export function BoardView({ onOpenNote }: BoardViewProps) {
         setColumns(columnsForWidth(entry.contentRect.width));
       }
     });
-    observer.observe(el);
+    observer.observe(scrollEl);
     return () => {
       observer.disconnect();
     };
-  }, []);
+  }, [scrollEl]);
 
   const { allTags, filteredNotes } = useMemo(() => {
     const tagSet = new Set<string>();
     const items: NoteMeta[] = [];
 
     for (const meta of Object.values(index)) {
-      if (meta.kind === 'daily' || meta.deletedAt !== null) {
+      if (meta.kind === 'daily') {
         continue;
       }
-      if (showArchived ? !meta.archived : meta.archived) {
-        continue;
+      if (showDeleted) {
+        if (meta.deletedAt === null) continue;
+      } else {
+        if (meta.deletedAt !== null) continue;
+        if (showArchived ? !meta.archived : meta.archived) {
+          continue;
+        }
       }
       for (const tag of meta.tags) {
         tagSet.add(tag);
@@ -88,7 +93,14 @@ export function BoardView({ onOpenNote }: BoardViewProps) {
       allTags: [...tagSet].sort((a, b) => a.localeCompare(b)),
       filteredNotes: items,
     };
-  }, [index, showArchived, selectedTag]);
+  }, [index, showArchived, showDeleted, selectedTag]);
+
+  const filterTags = useMemo(() => {
+    if (selectedTag === null || allTags.includes(selectedTag)) {
+      return allTags;
+    }
+    return [...allTags, selectedTag].sort((a, b) => a.localeCompare(b));
+  }, [allTags, selectedTag]);
 
   const rows = useMemo(() => {
     const grouped: NoteMeta[][] = [];
@@ -100,7 +112,7 @@ export function BoardView({ onOpenNote }: BoardViewProps) {
 
   const virtualizer = useVirtualizer({
     count: rows.length,
-    getScrollElement: () => scrollRef.current,
+    getScrollElement: () => scrollEl,
     estimateSize: () => 228,
     overscan: 4,
   });
@@ -117,7 +129,7 @@ export function BoardView({ onOpenNote }: BoardViewProps) {
           <h1 className="view-title">Board</h1>
           <p className="view-subtitle">
             {filteredNotes.length} {filteredNotes.length === 1 ? 'item' : 'items'}
-            {showArchived ? ' (archived)' : ''}
+            {showDeleted ? ' (deleted)' : showArchived ? ' (archived)' : ''}
           </p>
         </div>
         <div className="view-toolbar">
@@ -141,15 +153,30 @@ export function BoardView({ onOpenNote }: BoardViewProps) {
             type="button"
             className="btn"
             aria-pressed={showArchived}
-            onClick={() => setShowArchived((prev) => !prev)}
+            onClick={() => {
+              setShowArchived(!showArchived);
+              setShowDeleted(false);
+            }}
           >
             <Icon name="archive" size={16} />
             <span>{showArchived ? 'Hide Archived' : 'Archived'}</span>
           </button>
+          <button
+            type="button"
+            className="btn"
+            aria-pressed={showDeleted}
+            onClick={() => {
+              setShowDeleted(!showDeleted);
+              setShowArchived(false);
+            }}
+          >
+            <Icon name="trash" size={16} />
+            <span>{showDeleted ? 'Hide Deleted' : 'Deleted'}</span>
+          </button>
         </div>
       </header>
 
-      {allTags.length > 0 && (
+      {(allTags.length > 0 || selectedTag !== null) && (
         <div className="board-filters" role="group" aria-label="Filter by tag">
           <button
             type="button"
@@ -159,7 +186,7 @@ export function BoardView({ onOpenNote }: BoardViewProps) {
           >
             All
           </button>
-          {allTags.map((tag) => (
+          {filterTags.map((tag) => (
             <button
               key={tag}
               type="button"
@@ -176,11 +203,11 @@ export function BoardView({ onOpenNote }: BoardViewProps) {
       {filteredNotes.length === 0 ? (
         <div className="card">
           <p className="view-subtitle">
-            No {showArchived ? 'archived ' : ''}cards or notes match the current filter.
+            No {showDeleted ? 'deleted ' : showArchived ? 'archived ' : ''}cards or notes match the current filter.
           </p>
         </div>
       ) : (
-        <div ref={scrollRef} className="board-scroll">
+        <div ref={setScrollEl} className="board-scroll">
           <div
             className="board-virtual-inner"
             style={{ height: `${virtualizer.getTotalSize()}px` }}
@@ -230,6 +257,7 @@ export function BoardView({ onOpenNote }: BoardViewProps) {
                               <span className="badge">{meta.kind}</span>
                               {meta.pinned && <span className="badge">Pinned</span>}
                               {meta.archived && <span className="badge">Archived</span>}
+                              {meta.deletedAt !== null && <span className="badge">Deleted</span>}
                             </div>
                           </div>
                           {meta.excerpt.trim().length > 0 && (
@@ -248,59 +276,75 @@ export function BoardView({ onOpenNote }: BoardViewProps) {
                         )}
 
                         <div className="board-card-actions">
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            aria-label={meta.pinned ? `Unpin ${displayTitle}` : `Pin ${displayTitle}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void vault.setNoteMeta(meta.id, { pinned: !meta.pinned });
-                            }}
-                          >
-                            <Icon name="pin" size={14} />
-                            <span>{meta.pinned ? 'Unpin' : 'Pin'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            aria-label={
-                              meta.archived ? `Restore ${displayTitle}` : `Archive ${displayTitle}`
-                            }
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void vault.setNoteMeta(meta.id, { archived: !meta.archived });
-                            }}
-                          >
-                            <Icon name="archive" size={14} />
-                            <span>{meta.archived ? 'Restore' : 'Archive'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            aria-label={`Accent: cycle for ${displayTitle}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void vault.setNoteMeta(meta.id, {
-                                accentColor: nextAccentColor(meta.accentColor),
-                              });
-                            }}
-                          >
-                            <span>Accent</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-danger"
-                            aria-label={`Delete ${displayTitle}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void vault.setNoteMeta(meta.id, {
-                                deletedAt: new Date().toISOString(),
-                              });
-                            }}
-                          >
-                            <Icon name="trash" size={14} />
-                            <span>Delete</span>
-                          </button>
+                          {meta.deletedAt !== null ? (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              aria-label={`Restore ${displayTitle}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void vault.setNoteMeta(meta.id, { deletedAt: null });
+                              }}
+                            >
+                              <span>Restore</span>
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                aria-label={meta.pinned ? `Unpin ${displayTitle}` : `Pin ${displayTitle}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void vault.setNoteMeta(meta.id, { pinned: !meta.pinned });
+                                }}
+                              >
+                                <Icon name="pin" size={14} />
+                                <span>{meta.pinned ? 'Unpin' : 'Pin'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                aria-label={
+                                  meta.archived ? `Restore ${displayTitle}` : `Archive ${displayTitle}`
+                                }
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void vault.setNoteMeta(meta.id, { archived: !meta.archived });
+                                }}
+                              >
+                                <Icon name="archive" size={14} />
+                                <span>{meta.archived ? 'Restore' : 'Archive'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                aria-label={`Accent: cycle for ${displayTitle}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void vault.setNoteMeta(meta.id, {
+                                    accentColor: nextAccentColor(meta.accentColor),
+                                  });
+                                }}
+                              >
+                                <span>Accent</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-danger"
+                                aria-label={`Delete ${displayTitle}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void vault.setNoteMeta(meta.id, {
+                                    deletedAt: new Date().toISOString(),
+                                  });
+                                }}
+                              >
+                                <Icon name="trash" size={14} />
+                                <span>Delete</span>
+                              </button>
+                            </>
+                          )}
                         </div>
                       </article>
                     );

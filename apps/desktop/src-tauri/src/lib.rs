@@ -4,6 +4,7 @@ mod material;
 mod security;
 
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -14,6 +15,8 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 pub struct AppState {
     pub current_shortcut: Mutex<Option<String>>,
     pub pending_quick_capture: Mutex<Option<String>>,
+    /// True once the UI has asked for the pending capture and listens for events itself.
+    pub ui_ready: AtomicBool,
 }
 
 impl Default for AppState {
@@ -21,6 +24,7 @@ impl Default for AppState {
         Self {
             current_shortcut: Mutex::new(None),
             pending_quick_capture: Mutex::new(None),
+            ui_ready: AtomicBool::new(false),
         }
     }
 }
@@ -99,9 +103,11 @@ fn focus_main_window(app: &AppHandle) {
 }
 
 fn trigger_quick_capture(app: &AppHandle, text: Option<String>) {
-    if let Some(ref draft) = text {
-        if let Ok(mut pending) = app.state::<AppState>().pending_quick_capture.lock() {
-            *pending = Some(draft.clone());
+    let state = app.state::<AppState>();
+    if let Ok(mut pending) = state.pending_quick_capture.lock() {
+        // Checked under the lock, so a capture cannot be stored after the UI took over.
+        if !state.ui_ready.load(Ordering::SeqCst) {
+            *pending = Some(text.clone().unwrap_or_default());
         }
     }
     focus_main_window(app);
@@ -237,11 +243,9 @@ fn set_global_shortcut(app: tauri::AppHandle, accel: String) -> Result<(), Strin
 
 #[tauri::command]
 fn take_pending_quick_capture(state: tauri::State<'_, AppState>) -> Option<String> {
-    state
-        .pending_quick_capture
-        .lock()
-        .ok()
-        .and_then(|mut guard| guard.take())
+    let mut pending = state.pending_quick_capture.lock().ok()?;
+    state.ui_ready.store(true, Ordering::SeqCst);
+    pending.take()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

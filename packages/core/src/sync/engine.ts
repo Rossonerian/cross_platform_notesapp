@@ -280,6 +280,10 @@ export class SyncEngine {
 
     if (needsCompaction.size > 0) {
       await this.pull();
+      // The pull can discover that another device turned encryption on.
+      if (this.e2eeEnabled && !this.e2eeKey) {
+        throw new Error('Vault is locked: unlock encryption before syncing');
+      }
     }
 
     const compactUpToSeq = await this.getCursor();
@@ -391,6 +395,11 @@ export class SyncEngine {
       const deltas: SyncDelta[] = [];
       const registry: NoteRegistryEntry[] = [];
       const counts = await this.readNoteCounts();
+      // Read before the snapshots, so edits made while pushing stay queued.
+      const queued = new Map(
+        (await this.outbox.peekCollapsed()).map((item) => [item.noteId, item.count]),
+      );
+      const acked = new Map<string, number>();
 
       for (const docId of docIds) {
         const snap = await this.loadDocSnapshot(docId);
@@ -421,11 +430,12 @@ export class SyncEngine {
         for (const d of pushBatch.updates) {
           if (ackSet.has(d.clientUpdateId)) {
             counts[d.noteId] = 1;
+            acked.set(d.noteId, queued.get(d.noteId) ?? 0);
           }
         }
         await this.writeNoteCounts(counts);
       }
-      await this.outbox.clear();
+      await this.outbox.ackCounts(acked);
     }
 
     this.setStatus(this.adapter.name === 'local' ? 'disabled' : 'idle');

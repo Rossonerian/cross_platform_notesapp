@@ -36,6 +36,7 @@ import type { PlatformBridge } from '../platform/bridge';
 import { SEED_NOTES } from './seed';
 
 const META_INDEX_KV_KEY = 'metaIndex:v1';
+const META_INDEX_DIRTY_KV_KEY = 'metaIndex:dirty';
 const VAULT_ID_KV_KEY = 'vaultId';
 const FIRST_LAUNCH_KV_KEY = 'firstLaunchAt';
 const LAST_BACKUP_KV_KEY = 'lastBackupAt';
@@ -109,6 +110,10 @@ export class VaultController {
   private writeTimer: ReturnType<typeof setTimeout> | null = null;
   private hydrationTimer: ReturnType<typeof setTimeout> | null = null;
   private drainInFlight: Promise<number> | null = null;
+  /** Notes whose stored index entry is out of date; persisted so a kill cannot leave it stale. */
+  private readonly dirtyIndexIds = new Set<string>();
+  private saveError: string | null = null;
+  private readonly saveErrorSubscribers = new Set<(message: string | null) => void>();
   private disposed = false;
 
   constructor(
@@ -122,7 +127,7 @@ export class VaultController {
     this.now = now ?? (() => new Date());
     this.fetchImpl = opts?.fetchImpl;
     this.syncDebounceMs = opts?.syncDebounceMs;
-    this.repo = new DocRepo(store);
+    this.repo = new DocRepo(store, { onSaveError: (message) => this.setSaveError(message) });
     this.syncEngine = this.createSyncEngine();
   }
 
@@ -183,6 +188,12 @@ export class VaultController {
         this.metaIndex = {};
       }
     }
+    const rawDirty = await this.store.kv.get(META_INDEX_DIRTY_KV_KEY);
+    if (rawDirty !== null && rawDirty.length > 0) {
+      for (const id of rawDirty.split(',')) {
+        delete this.metaIndex[id];
+      }
+    }
 
     this.lastBackupAt = await this.store.kv.get(LAST_BACKUP_KV_KEY);
     const storedLastSyncAt = await this.store.kv.get(LAST_SYNC_AT_KV_KEY);
@@ -219,9 +230,13 @@ export class VaultController {
 
     // 5. Rollover from most recent prior daily note + drain capture inbox
     await this.runRolloverWithDoc(todayDoc, todayDate);
-    await this.drainInbox();
-
-    await this.flush();
+    try {
+      await this.drainInbox();
+      await this.flush();
+    } catch {
+      // Existing notes must stay readable when saving fails; the save-error banner reports it.
+      // Captures are not acknowledged, so they are drained again later.
+    }
     this.notifyIndexSubscribers();
 
     // 6. Hydrate any knownDocIds missing from metaIndex in idle 50-doc batches
@@ -383,10 +398,10 @@ export class VaultController {
         continue;
       }
 
-      const updates = await this.store.loadUpdates(id);
       let isActiveSeed = false;
       const tempDoc = new Y.Doc();
       try {
+        const updates = await this.store.loadUpdates(id);
         for (const update of updates) {
           applyUpdate(tempDoc, update, 'load');
         }
@@ -394,6 +409,8 @@ export class VaultController {
           const meta = getDocMeta(tempDoc);
           isActiveSeed = meta.seed && meta.deletedAt === null;
         }
+      } catch {
+        // Skip a note that cannot be read
       } finally {
         tempDoc.destroy();
       }
@@ -500,12 +517,22 @@ export class VaultController {
     this.notifyIndexSubscribers();
   }
 
-  async exportBackupZip(): Promise<{ count: number; exportedAt: string } | null> {
-    await this.flush();
+  async exportBackupZip(): Promise<{
+    count: number;
+    exportedAt: string;
+    unreadable: number;
+  } | null> {
+    try {
+      await this.flush();
+    } catch {
+      // Open notes are exported from memory, so a full disk must not block a rescue backup.
+    }
 
-    const docIds = await this.store.listDocIds();
+    // Open notes too: one created while saving fails is not in the store yet.
+    const docIds = new Set([...(await this.store.listDocIds()), ...this.openDocs.keys()]);
     const tempDocs: Y.Doc[] = [];
     const docs: Array<{ id: string; doc: Y.Doc }> = [];
+    let unreadable = 0;
 
     try {
       for (const id of docIds) {
@@ -515,13 +542,17 @@ export class VaultController {
           continue;
         }
 
-        const updates = await this.store.loadUpdates(id);
-        const tempDoc = new Y.Doc();
-        tempDocs.push(tempDoc);
-        for (const update of updates) {
-          applyUpdate(tempDoc, update, 'load');
+        try {
+          const updates = await this.store.loadUpdates(id);
+          const tempDoc = new Y.Doc();
+          tempDocs.push(tempDoc);
+          for (const update of updates) {
+            applyUpdate(tempDoc, update, 'load');
+          }
+          docs.push({ id, doc: tempDoc });
+        } catch {
+          unreadable++;
         }
-        docs.push({ id, doc: tempDoc });
       }
 
       const files = exportVault(docs);
@@ -532,10 +563,14 @@ export class VaultController {
       }
 
       const exportedAt = this.now().toISOString();
-      await this.store.kv.set(LAST_BACKUP_KV_KEY, exportedAt);
+      try {
+        await this.store.kv.set(LAST_BACKUP_KV_KEY, exportedAt);
+      } catch {
+        // The backup itself was written; only the reminder date is not stored
+      }
       this.lastBackupAt = exportedAt;
 
-      return { count: files.length, exportedAt };
+      return { count: files.length, exportedAt, unreadable };
     } finally {
       for (const tempDoc of tempDocs) {
         tempDoc.destroy();
@@ -559,7 +594,17 @@ export class VaultController {
             this.refreshMetaIndex(id, openDoc);
           } else {
             const openDoc = await this.openNote(id);
-            const incomingBody = getBody(importedDoc);
+            const localBody = getBody(openDoc);
+            let incomingBody = getBody(importedDoc);
+            if (getDocMeta(importedDoc).kind === 'daily') {
+              // Every device has its own note for a date, so importing another device's
+              // backup must add to it, not replace it.
+              if (localBody.includes(incomingBody.trim())) {
+                incomingBody = localBody;
+              } else if (!incomingBody.includes(localBody.trim())) {
+                incomingBody = `${localBody.trimEnd()}\n\n${incomingBody}`;
+              }
+            }
             const incomingMeta = getDocMeta(importedDoc);
             const incomingRollover = getRollover(importedDoc);
 
@@ -1032,7 +1077,27 @@ export class VaultController {
       this.writeTimer = null;
     }
     await this.flushPendingMetadata();
-    await this.repo.flush();
+  }
+
+  getSaveError(): string | null {
+    return this.saveError;
+  }
+
+  subscribeSaveError(fn: (message: string | null) => void): () => void {
+    this.saveErrorSubscribers.add(fn);
+    return () => {
+      this.saveErrorSubscribers.delete(fn);
+    };
+  }
+
+  private setSaveError(message: string | null): void {
+    if (this.saveError === message) {
+      return;
+    }
+    this.saveError = message;
+    for (const fn of this.saveErrorSubscribers) {
+      fn(message);
+    }
   }
 
   async dispose(): Promise<void> {
@@ -1043,7 +1108,11 @@ export class VaultController {
       this.hydrationTimer = null;
     }
 
-    await this.flush();
+    try {
+      await this.flush();
+    } catch {
+      // Already reported through the save-error state
+    }
 
     for (const unobserve of this.observedDocs.values()) {
       unobserve();
@@ -1161,6 +1230,14 @@ export class VaultController {
   private refreshMetaIndex(id: string, doc: Y.Doc): void {
     if (doc.getMap('meta').has('kind')) {
       this.metaIndex[id] = deriveNoteMeta(doc, id);
+      if (!this.dirtyIndexIds.has(id)) {
+        this.dirtyIndexIds.add(id);
+        void this.store.kv
+          .set(META_INDEX_DIRTY_KV_KEY, [...this.dirtyIndexIds].join(','))
+          .catch(() => {
+            // Only affects how fresh the board is after a crash
+          });
+      }
     }
   }
 
@@ -1173,7 +1250,9 @@ export class VaultController {
     }
     this.writeTimer = setTimeout(() => {
       this.writeTimer = null;
-      void this.flushPendingMetadata();
+      void this.flushPendingMetadata().catch(() => {
+        // Already reported through the save-error state
+      });
     }, DEBOUNCE_WRITE_MS);
   }
 
@@ -1195,7 +1274,14 @@ export class VaultController {
 
     if (this.metaIndexDirty) {
       this.metaIndexDirty = false;
-      await this.store.kv.set(META_INDEX_KV_KEY, JSON.stringify(this.metaIndex));
+      this.dirtyIndexIds.clear();
+      try {
+        await this.store.kv.set(META_INDEX_KV_KEY, JSON.stringify(this.metaIndex));
+        await this.store.kv.set(META_INDEX_DIRTY_KV_KEY, [...this.dirtyIndexIds].join(','));
+      } catch {
+        // The index is rebuilt from the notes; the notes themselves are checked below.
+        this.metaIndexDirty = true;
+      }
     }
 
     await this.repo.flush();
@@ -1281,9 +1367,9 @@ export class VaultController {
           continue;
         }
 
-        const updates = await this.store.loadUpdates(id);
         const tempDoc = new Y.Doc();
         try {
+          const updates = await this.store.loadUpdates(id);
           for (const update of updates) {
             applyUpdate(tempDoc, update, 'load');
           }
@@ -1291,6 +1377,8 @@ export class VaultController {
             this.metaIndex[id] = deriveNoteMeta(tempDoc, id);
             hydratedAny = true;
           }
+        } catch {
+          // One unreadable note must not hide the others
         } finally {
           tempDoc.destroy();
         }
@@ -1306,8 +1394,11 @@ export class VaultController {
           void runBatch();
         }, 0);
       } else if (this.metaIndexDirty && !this.disposed) {
-        this.metaIndexDirty = false;
-        await this.store.kv.set(META_INDEX_KV_KEY, JSON.stringify(this.metaIndex));
+        try {
+          await this.flushPendingMetadata();
+        } catch {
+          // Already reported through the save-error state
+        }
       }
     };
 

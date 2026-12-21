@@ -46,6 +46,9 @@ function wrapCapacitorDb(conn: SQLiteDBConnection): SqlDb {
 
 async function openCapacitorSqlDb(dbName = DB_NAME): Promise<SqlDb> {
   const sqlite = new SQLiteConnection(CapacitorSQLite);
+  // After a WebView reload or a failed open, native code can still hold a connection this
+  // object does not know about, and createConnection would then fail. This closes it.
+  await sqlite.checkConnectionsConsistency();
   const connCheck = await sqlite.isConnection(dbName, false);
   const conn = connCheck.result
     ? await sqlite.retrieveConnection(dbName, false)
@@ -114,9 +117,10 @@ export class SqliteDocStore implements DocStore {
     for (const row of rows) {
       if (row !== null && typeof row === 'object' && 'bytes_b64' in row) {
         const encoded = (row as { bytes_b64: unknown }).bytes_b64;
-        if (typeof encoded === 'string') {
-          updates.push(base64ToBytes(encoded));
+        if (typeof encoded !== 'string') {
+          throw new Error(`Unreadable update row for note ${docId}`);
         }
+        updates.push(base64ToBytes(encoded));
       }
     }
     return updates;

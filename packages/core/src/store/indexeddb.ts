@@ -179,6 +179,10 @@ export class IndexedDbDocStore implements DocStore {
           db.close();
           this.dbPromise = null;
         };
+        // The browser can drop the connection by itself; open a new one on next use.
+        db.onclose = () => {
+          this.dbPromise = null;
+        };
         resolve(db);
       };
 

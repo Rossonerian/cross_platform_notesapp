@@ -25,6 +25,18 @@ function compareString(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+function deduplicatePath(folder: string, baseName: string, usedPaths: Set<string>): string {
+  const candidate = `${folder}/${baseName}.md`;
+  if (!usedPaths.has(candidate)) {
+    return candidate;
+  }
+  let suffix = 2;
+  while (usedPaths.has(`${folder}/${baseName}-${suffix}.md`)) {
+    suffix++;
+  }
+  return `${folder}/${baseName}-${suffix}.md`;
+}
+
 /**
  * Export all non-deleted note Y.Docs in a vault to Markdown files with YAML frontmatter.
  * Duplicate note/card slugs within a folder are deterministically deduplicated by `(createdAt, id)`.
@@ -53,18 +65,11 @@ export function exportVault(docs: Array<{ id: string; doc: Y.Doc }>): VaultFile[
     if (docMeta.kind === 'daily') {
       const dailyDate = docMeta.dailyDate ?? docMeta.createdAt.slice(0, 10);
       const year = dailyDate.slice(0, 4);
-      path = `daily/${year}/${dailyDate}.md`;
+      path = deduplicatePath(`daily/${year}`, dailyDate, usedPaths);
     } else {
       const folder = docMeta.kind === 'card' ? 'cards' : 'notes';
       const baseSlug = slugifyTitle(noteMeta.title);
-      path = `${folder}/${baseSlug}.md`;
-      if (usedPaths.has(path)) {
-        let suffix = 2;
-        while (usedPaths.has(`${folder}/${baseSlug}-${suffix}.md`)) {
-          suffix++;
-        }
-        path = `${folder}/${baseSlug}-${suffix}.md`;
-      }
+      path = deduplicatePath(folder, baseSlug, usedPaths);
     }
 
     usedPaths.add(path);

@@ -71,6 +71,9 @@ export function CommandPalette({
   }, [open]);
 
   const actions = useMemo<PaletteAction[]>(() => {
+    if (!open) {
+      return [];
+    }
     const list: PaletteAction[] = [
       {
         id: 'nav:today',
@@ -181,6 +184,7 @@ export function CommandPalette({
 
     return list;
   }, [
+    open,
     index,
     mode,
     themeId,
@@ -212,15 +216,21 @@ export function CommandPalette({
     setActiveIndex(0);
   }, [query]);
 
-  if (!open) {
-    return null;
-  }
-
   const clampedIndex =
     filtered.length === 0 ? -1 : Math.min(activeIndex, filtered.length - 1);
   const activeAction = clampedIndex >= 0 ? filtered[clampedIndex] : undefined;
   const activeOptionId =
     activeAction !== undefined ? `${optionPrefix}-${clampedIndex}` : undefined;
+
+  useEffect(() => {
+    if (!open || activeOptionId === undefined) return;
+    const el = document.getElementById(activeOptionId);
+    el?.scrollIntoView?.({ block: 'nearest' });
+  }, [open, activeOptionId]);
+
+  if (!open) {
+    return null;
+  }
 
   const executeAction = (action: PaletteAction): void => {
     onClose();

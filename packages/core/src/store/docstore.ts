@@ -14,6 +14,8 @@ export interface DocStore {
 
 export interface DocRepoOptions {
   compactAfter?: number;
+  /** Called with a message when a note update could not be stored, and with null once all are stored. */
+  onSaveError?: (message: string | null) => void;
 }
 
 interface OpenDocEntry {
@@ -32,9 +34,15 @@ export class DocRepo {
   private readonly docs = new Map<string, OpenDocEntry>();
   private readonly opening = new Map<string, Promise<Y.Doc>>();
   private readonly pending = new Set<Promise<void>>();
+  /** Updates that could not be stored. Later edits depend on them, so they must never be dropped. */
+  private readonly failed = new Map<string, Uint8Array[]>();
+  private readonly onSaveError: ((message: string | null) => void) | undefined;
+  private retryInFlight: Promise<void> | null = null;
+  private lastError = '';
 
   constructor(store: DocStore, opts?: DocRepoOptions) {
     this.store = store;
+    this.onSaveError = opts?.onSaveError;
     this.compactAfter = opts?.compactAfter ?? DEFAULT_COMPACT_AFTER;
   }
 
@@ -63,12 +71,55 @@ export class DocRepo {
   }
 
   /**
-   * Resolves once all pending appendUpdate calls have settled.
+   * Resolves once every update is stored. Tries failed updates again once, and
+   * rejects if any still cannot be stored.
    */
   async flush(): Promise<void> {
+    await this.settle();
+    if (this.failed.size > 0) {
+      await this.retryFailed();
+      await this.settle();
+    }
+    if (this.failed.size > 0) {
+      throw new Error(`Could not save changes: ${this.lastError}`);
+    }
+  }
+
+  private async settle(): Promise<void> {
     while (this.pending.size > 0) {
       await Promise.all([...this.pending]);
     }
+  }
+
+  private retryFailed(): Promise<void> {
+    this.retryInFlight ??= this.runRetry().finally(() => {
+      this.retryInFlight = null;
+    });
+    return this.retryInFlight;
+  }
+
+  private async runRetry(): Promise<void> {
+    for (const [docId, updates] of [...this.failed]) {
+      const count = updates.length;
+      try {
+        await this.store.appendUpdate(docId, Y.mergeUpdates(updates.slice(0, count)));
+      } catch (err) {
+        this.reportFailure(err);
+        return;
+      }
+      updates.splice(0, count);
+      if (updates.length === 0) {
+        this.failed.delete(docId);
+      }
+    }
+    if (this.failed.size === 0) {
+      this.onSaveError?.(null);
+    }
+  }
+
+  private reportFailure(err: unknown): void {
+    this.lastError = err instanceof Error ? err.message : String(err);
+    this.onSaveError?.(this.lastError);
   }
 
   /**
@@ -107,7 +158,7 @@ export class DocRepo {
     if (openEntry && snapshotVector) {
       const missed = Y.encodeStateAsUpdate(openEntry.doc, snapshotVector);
       if (!isEmptyUpdate(missed)) {
-        this.trackWrite(this.store.appendUpdate(docId, missed));
+        this.write(docId, missed);
         await this.flush();
       }
     }
@@ -133,12 +184,16 @@ export class DocRepo {
     for (const update of updates) {
       Y.applyUpdate(doc, update, 'load');
     }
+    // Edits still waiting to be stored must stay visible after a close and reopen.
+    for (const update of this.failed.get(docId) ?? []) {
+      Y.applyUpdate(doc, update, 'load');
+    }
 
     const handler = (update: Uint8Array, origin: unknown): void => {
       if (origin === 'load') {
         return;
       }
-      this.trackWrite(this.store.appendUpdate(docId, update));
+      this.write(docId, update);
     };
 
     doc.on('update', handler);
@@ -146,10 +201,28 @@ export class DocRepo {
     return doc;
   }
 
-  private trackWrite(promise: Promise<void>): void {
-    const tracked = promise.finally(() => {
-      this.pending.delete(tracked);
-    });
+  private write(docId: string, update: Uint8Array): void {
+    const tracked = this.store
+      .appendUpdate(docId, update)
+      .then(
+        () => {
+          if (this.failed.size > 0) {
+            void this.retryFailed();
+          }
+        },
+        (err: unknown) => {
+          const list = this.failed.get(docId);
+          if (list) {
+            list.push(update);
+          } else {
+            this.failed.set(docId, [update]);
+          }
+          this.reportFailure(err);
+        },
+      )
+      .finally(() => {
+        this.pending.delete(tracked);
+      });
     this.pending.add(tracked);
   }
 }

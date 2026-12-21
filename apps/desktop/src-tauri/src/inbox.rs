@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -13,6 +13,7 @@ pub const MAX_INBOX_ENTRIES: usize = 500;
 pub const MAX_INBOX_BYTES: usize = 1024 * 1024;
 const INBOX_DIR_NAME: &str = "inbox";
 const INBOX_FILE_NAME: &str = "capture-inbox.jsonl";
+const CORRUPT_FILE_NAME: &str = "capture-inbox.corrupt.jsonl";
 
 static INBOX_LOCK: Mutex<()> = Mutex::new(());
 
@@ -263,24 +264,49 @@ fn open_inbox_file(path: &Path, write: bool, append: bool, create: bool) -> Resu
     Ok(file)
 }
 
-fn read_items_from_file(file: &File) -> Result<(Vec<CaptureItem>, usize), String> {
-    let meta = file
-        .metadata()
-        .map_err(|e| format!("failed to read inbox metadata: {e}"))?;
-    let total_bytes = meta.len() as usize;
-    let reader = BufReader::new(file);
+struct InboxContents {
+    items: Vec<CaptureItem>,
+    /// Lines that are not valid entries, for example after a crash mid-write.
+    corrupt: Vec<Vec<u8>>,
+    total_bytes: usize,
+    ends_with_newline: bool,
+}
+
+fn read_items_from_file(file: &mut File) -> Result<InboxContents, String> {
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|e| format!("failed to read capture inbox: {e}"))?;
     let mut items = Vec::new();
-    for line in reader.lines() {
-        let line = line.map_err(|e| format!("failed to read inbox line: {e}"))?;
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
+    let mut corrupt = Vec::new();
+    for line in bytes.split(|b| *b == b'\n') {
+        if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        let item: CaptureItem = serde_json::from_str(trimmed)
-            .map_err(|e| format!("invalid inbox JSONL entry: {e}"))?;
-        items.push(item);
+        match serde_json::from_slice::<CaptureItem>(line) {
+            Ok(item) => items.push(item),
+            Err(_) => corrupt.push(line.to_vec()),
+        }
     }
-    Ok((items, total_bytes))
+    Ok(InboxContents {
+        items,
+        corrupt,
+        total_bytes: bytes.len(),
+        ends_with_newline: bytes.last().is_none_or(|b| *b == b'\n'),
+    })
+}
+
+fn quarantine_lines(inbox_dir: &Path, lines: &[Vec<u8>]) -> Result<(), String> {
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let mut file = open_inbox_file(&inbox_dir.join(CORRUPT_FILE_NAME), true, true, true)?;
+    for line in lines {
+        file.write_all(line)
+            .and_then(|()| file.write_all(b"\n"))
+            .map_err(|e| format!("failed to set aside corrupt inbox entry: {e}"))?;
+    }
+    file.sync_all()
+        .map_err(|e| format!("failed to flush corrupt inbox entries: {e}"))
 }
 
 pub fn append_inbox(app_data_dir: &Path, text: &str, source: &str) -> Result<CaptureItem, String> {
@@ -297,12 +323,16 @@ pub fn append_inbox(app_data_dir: &Path, text: &str, source: &str) -> Result<Cap
     let (inbox_dir, inbox_file) = inbox_paths(app_data_dir);
     ensure_inbox_dir(&inbox_dir)?;
 
-    let (existing_count, existing_bytes) = if inbox_file.exists() {
-        let f = open_inbox_file(&inbox_file, false, false, false)?;
-        let (items, bytes) = read_items_from_file(&f)?;
-        (items.len(), bytes)
+    let (existing_count, existing_bytes, ends_with_newline) = if inbox_file.exists() {
+        let mut f = open_inbox_file(&inbox_file, false, false, false)?;
+        let contents = read_items_from_file(&mut f)?;
+        (
+            contents.items.len() + contents.corrupt.len(),
+            contents.total_bytes,
+            contents.ends_with_newline,
+        )
     } else {
-        (0, 0)
+        (0, 0, true)
     };
 
     if existing_count >= MAX_INBOX_ENTRIES {
@@ -320,6 +350,10 @@ pub fn append_inbox(app_data_dir: &Path, text: &str, source: &str) -> Result<Cap
     let mut line = serde_json::to_string(&item)
         .map_err(|e| format!("failed to serialize capture item: {e}"))?;
     line.push('\n');
+    if !ends_with_newline {
+        // Do not join this entry onto a line that was cut off mid-write.
+        line.insert(0, '\n');
+    }
 
     if existing_bytes.saturating_add(line.len()) > MAX_INBOX_BYTES {
         return Err(format!(
@@ -346,9 +380,8 @@ pub fn peek_inbox(app_data_dir: &Path) -> Result<Vec<CaptureItem>, String> {
     if !inbox_file.exists() {
         return Ok(Vec::new());
     }
-    let file = open_inbox_file(&inbox_file, false, false, false)?;
-    let (items, _) = read_items_from_file(&file)?;
-    Ok(items)
+    let mut file = open_inbox_file(&inbox_file, false, false, false)?;
+    Ok(read_items_from_file(&mut file)?.items)
 }
 
 pub fn ack_inbox(app_data_dir: &Path, ids: &[String]) -> Result<(), String> {
@@ -366,12 +399,15 @@ pub fn ack_inbox(app_data_dir: &Path, ids: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    let file = open_inbox_file(&inbox_file, false, false, false)?;
-    let (items, _) = read_items_from_file(&file)?;
+    let mut file = open_inbox_file(&inbox_file, false, false, false)?;
+    let contents = read_items_from_file(&mut file)?;
     drop(file);
+    // Before the rewrite below removes them from the inbox.
+    quarantine_lines(&inbox_dir, &contents.corrupt)?;
 
     let ack_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
-    let remaining: Vec<CaptureItem> = items
+    let remaining: Vec<CaptureItem> = contents
+        .items
         .into_iter()
         .filter(|item| !ack_set.contains(item.id.as_str()))
         .collect();
@@ -529,5 +565,28 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&sym_dir);
+    }
+
+    #[test]
+    fn corrupt_line_does_not_block_or_lose_captures() {
+        let dir = std::env::temp_dir().join(format!("pebble-corrupt-{}", Uuid::new_v4()));
+        let first = append_inbox(&dir, "first", "cli").unwrap();
+        let (inbox_dir, inbox_file) = inbox_paths(&dir);
+        // A write cut off mid-entry, with invalid UTF-8 and no trailing newline.
+        let mut file = OpenOptions::new().append(true).open(&inbox_file).unwrap();
+        file.write_all(b"{\"id\":\"cut \xff").unwrap();
+        drop(file);
+
+        let second = append_inbox(&dir, "second", "cli").unwrap();
+        let ids: Vec<String> = peek_inbox(&dir).unwrap().into_iter().map(|i| i.id).collect();
+        assert_eq!(ids, vec![first.id.clone(), second.id.clone()]);
+
+        ack_inbox(&dir, std::slice::from_ref(&first.id)).unwrap();
+        let left = peek_inbox(&dir).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].id, second.id);
+        let aside = fs::read(inbox_dir.join(CORRUPT_FILE_NAME)).unwrap();
+        assert_eq!(aside, b"{\"id\":\"cut \xff\n");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

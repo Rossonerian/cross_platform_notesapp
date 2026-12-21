@@ -63,6 +63,9 @@ export function App({ bridge, kv }: AppProps) {
   const clearToast = useUiStore((s) => s.clearToast);
 
   const [ready, setReady] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
+  const [startAttempt, setStartAttempt] = useState(0);
+  const [saveError, setSaveError] = useState(() => vault.getSaveError());
   const [firstLaunchAt, setFirstLaunchAt] = useState('');
   const [focusSyncSection, setFocusSyncSection] = useState(false);
   const [syncSnapshot, setSyncSnapshot] = useState(() => vault.getSyncSnapshot());
@@ -91,7 +94,7 @@ export function App({ bridge, kv }: AppProps) {
           : useUiStore.getState().seedColor;
 
       if (resolvedTheme === 'material-you' && storedSeed === null) {
-        const sysSeed = await bridge.getSystemAccentSeed();
+        const sysSeed = await bridge.getSystemAccentSeed().catch(() => null);
         if (!cancelled && sysSeed !== null && /^#[0-9a-fA-F]{6}$/.test(sysSeed)) {
           resolvedSeed = sysSeed;
         }
@@ -121,6 +124,7 @@ export function App({ bridge, kv }: AppProps) {
       setSyncStatus(syncSnap.status);
       setLastSyncAt(syncSnap.lastSyncAt);
       setSyncError(syncSnap.error);
+      setStartError(null);
       setReady(true);
 
       const pendingCapture = await bridge.takePendingQuickCapture?.();
@@ -146,14 +150,21 @@ export function App({ bridge, kv }: AppProps) {
       }
     });
 
-    void bootstrap();
+    const unsubscribeSaveError = vault.subscribeSaveError(setSaveError);
+
+    bootstrap().catch((err: unknown) => {
+      if (!cancelled) {
+        setStartError(err instanceof Error ? err.message : String(err));
+      }
+    });
 
     return () => {
       cancelled = true;
       unsubscribeSync();
+      unsubscribeSaveError();
       unsubscribeQuickCapture?.();
     };
-  }, [vault, bridge, kv, setThemeId, setMode, setSeedColor, setLastBackupAt, setSyncStatus, setLastSyncAt, setSyncError]);
+  }, [startAttempt, vault, bridge, kv, setThemeId, setMode, setSeedColor, setLastBackupAt, setSyncStatus, setLastSyncAt, setSyncError]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-platform', bridge.platform);
@@ -166,6 +177,9 @@ export function App({ bridge, kv }: AppProps) {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        if (settingsOpen || quickCaptureOpen) {
+          return;
+        }
         setPaletteOpen(!useUiStore.getState().paletteOpen);
       }
     };
@@ -173,7 +187,7 @@ export function App({ bridge, kv }: AppProps) {
     return () => {
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [setPaletteOpen]);
+  }, [setPaletteOpen, settingsOpen, quickCaptureOpen]);
 
   useEffect(() => {
     const drain = () => {
@@ -181,9 +195,14 @@ export function App({ bridge, kv }: AppProps) {
         // Leave unacked for next retry
       });
     };
+    const flush = () => {
+      void vault.flush().catch(() => {
+        // Shown by the save-error banner
+      });
+    };
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
-        void vault.flush();
+        flush();
       } else if (document.visibilityState === 'visible') {
         drain();
         void vault.syncNow().catch(() => {
@@ -200,6 +219,7 @@ export function App({ bridge, kv }: AppProps) {
       });
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', flush);
     window.addEventListener('focus', onFocus);
     window.addEventListener('online', onOnline);
     const unsubscribeInbox = bridge.onInboxUpdated?.(() => {
@@ -207,6 +227,7 @@ export function App({ bridge, kv }: AppProps) {
     });
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', flush);
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('online', onOnline);
       unsubscribeInbox?.();
@@ -263,7 +284,9 @@ export function App({ bridge, kv }: AppProps) {
       setLastBackupAt(result.exportedAt);
       showToast({
         kind: 'info',
-        text: `Exported ${result.count} ${result.count === 1 ? 'note' : 'notes'} to backup.`,
+        text:
+          `Exported ${result.count} ${result.count === 1 ? 'note' : 'notes'} to backup.` +
+          (result.unreadable > 0 ? ` ${result.unreadable} could not be read.` : ''),
       });
     } catch {
       showToast({
@@ -421,8 +444,53 @@ export function App({ bridge, kv }: AppProps) {
         />
       )}
 
+      {saveError !== null && (
+        <aside className="card banner" role="alert">
+          <div>
+            <strong>Some changes are not saved</strong>
+            <p className="view-subtitle">
+              Keep Pebble open. Free up storage and try again, or export a backup now. ({saveError})
+            </p>
+          </div>
+          <div className="view-toolbar">
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => void vault.flush().catch(() => undefined)}
+            >
+              Try again
+            </button>
+            <button type="button" className="btn" onClick={() => void handleExportBackup()}>
+              Export Backup
+            </button>
+          </div>
+        </aside>
+      )}
+
       <main className="main-content">
-        {!ready ? (
+        {startError !== null && !ready ? (
+          <div className="editor-surface" role="alert">
+            <div className="editor-body">
+              <h2>Pebble could not open your notes</h2>
+              <p>Nothing has been deleted. ({startError})</p>
+              <div className="view-toolbar">
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => {
+                    setStartError(null);
+                    setStartAttempt((n) => n + 1);
+                  }}
+                >
+                  Try again
+                </button>
+                <button type="button" className="btn" onClick={() => void handleExportBackup()}>
+                  Export readable notes
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : !ready ? (
           <div className="editor-surface">
             <div className="editor-body">Loading vault...</div>
           </div>

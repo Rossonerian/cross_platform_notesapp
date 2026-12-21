@@ -98,7 +98,10 @@ pub fn get_system_accent_seed() -> Result<Option<String>, String> {
 
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let output = std::process::Command::new("C:\\Windows\\System32\\reg.exe")
+            .creation_flags(CREATE_NO_WINDOW)
             .args([
                 "query",
                 "HKCU\\Software\\Microsoft\\Windows\\DWM",
