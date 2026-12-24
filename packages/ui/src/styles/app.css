@@ -149,6 +149,10 @@ body {
   color: var(--danger);
 }
 
+.main-content:focus {
+  outline: none;
+}
+
 .main-content {
   flex: 1 1 auto;
   display: flex;
@@ -234,6 +238,7 @@ body {
   font-size: 0.8125rem;
   font-weight: 500;
   line-height: 1.25;
+  min-height: 24px;
   cursor: pointer;
 }
 
@@ -856,8 +861,8 @@ textarea::placeholder {
 }
 
 .action-menu-swatch {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   border: 1px solid var(--border-strong);
   cursor: pointer;
@@ -875,7 +880,7 @@ textarea::placeholder {
 .action-menu-swatch-none {
   width: auto;
   min-width: 36px;
-  height: 22px;
+  height: 24px;
   border-radius: var(--radius-sm);
   padding: 0 6px;
   font-family: var(--font-ui);
@@ -959,10 +964,15 @@ textarea::placeholder {
   .action-menu-trigger,
   .action-menu-item,
   .action-menu-swatch,
-  .board-filters .chip,
+  button.chip,
   .btn-back,
   .rollover-check-btn {
     min-width: 44px;
+    min-height: 44px;
+  }
+
+  .palette-item,
+  .rollover-summary {
     min-height: 44px;
   }
 }

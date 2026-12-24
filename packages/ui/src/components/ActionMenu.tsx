@@ -85,8 +85,14 @@ function ActionMenuPopover({
   }, []);
 
   useEffect(() => {
+    // A scroll event can arrive just after opening, for scrolling that ended before the tap.
+    // Close only when the button has really moved away from the menu.
+    const openedAt = triggerRef.current?.getBoundingClientRect().top;
     const handleScroll = () => {
-      onClose(false);
+      const top = triggerRef.current?.getBoundingClientRect().top;
+      if (openedAt === undefined || top === undefined || Math.abs(top - openedAt) > 2) {
+        onClose(false);
+      }
     };
 
     const handleResize = () => {
@@ -146,6 +152,8 @@ function ActionMenuPopover({
       e.preventDefault();
       items[items.length - 1]?.focus();
     } else if (e.key === 'Tab') {
+      // The menu lives at the end of the document: let Tab continue from its button instead.
+      triggerRef.current?.focus({ preventScroll: true });
       onClose(false);
     }
   };

@@ -19,15 +19,18 @@ export interface BoardCardProps {
 /** Core cuts excerpts at this length, so a full-length one was cut mid-sentence. */
 const EXCERPT_MAX = 200;
 
-function formatCardExcerpt(rawExcerpt: string, tags: readonly string[]): string {
+/** The card lists its tags below, so tags are cut from the preview, except inside a sentence. */
+export function formatCardExcerpt(rawExcerpt: string, tags: readonly string[]): string {
   const excerpt =
     rawExcerpt.length >= EXCERPT_MAX ? rawExcerpt.replace(/\s+\S*$/, '') + '…' : rawExcerpt;
   if (tags.length === 0) return excerpt.trim();
   const tagSet = new Set(tags.map((t) => t.toLowerCase()));
   return excerpt
-    .replace(/(^|\s)#([\p{L}\p{N}_-]+(?:\/[\p{L}\p{N}_-]+)*)/gu, (full, lead: string, name: string) =>
-      tagSet.has(name.toLowerCase()) ? lead : full,
-    )
+    .replace(/(^|\s)#([\p{L}\p{N}_-]+(?:\/[\p{L}\p{N}_-]+)*)/gu, (full: string, lead: string, name: string, offset: number) => {
+      if (!tagSet.has(name.toLowerCase())) return full;
+      const inSentence = /^(?:[.,;:!?)]| \p{Ll})/u.test(excerpt.slice(offset + full.length));
+      return inSentence ? `${lead}${name}` : lead;
+    })
     .replace(/[ \t]{2,}/g, ' ')
     .trim();
 }

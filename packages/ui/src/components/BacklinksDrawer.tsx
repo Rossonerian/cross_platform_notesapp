@@ -2,6 +2,8 @@ import type { NoteMeta } from '@pebble/core';
 
 export interface BacklinksDrawerProps {
   noteTitle: string;
+  /** Set for daily notes, which can also be linked by date: [[2026-12-24]]. */
+  dailyDate?: string;
   noteId: string;
   index: Record<string, NoteMeta>;
   onOpenNote: (id: string) => void;
@@ -9,20 +11,22 @@ export interface BacklinksDrawerProps {
 
 export function BacklinksDrawer({
   noteTitle,
+  dailyDate,
   noteId,
   index,
   onOpenNote,
 }: BacklinksDrawerProps) {
   const normalizedTitle = noteTitle.trim().toLowerCase();
+  const names = [normalizedTitle, dailyDate ?? ''].filter((name) => name.length > 0);
   const backlinks =
-    normalizedTitle.length === 0
+    names.length === 0
       ? []
       : Object.values(index)
           .filter(
             (meta) =>
               meta.id !== noteId &&
               meta.deletedAt === null &&
-              meta.links.some((link) => link.trim().toLowerCase() === normalizedTitle),
+              meta.links.some((link) => names.includes(link.trim().toLowerCase())),
           )
           .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 

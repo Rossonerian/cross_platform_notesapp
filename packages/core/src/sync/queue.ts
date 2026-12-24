@@ -19,25 +19,32 @@ export interface CollapsedOutboxItem {
 export class SyncOutbox {
   private readonly store: DocStore;
   private chain: Promise<void> = Promise.resolve();
+  private readonly pending = new Map<string, string[]>();
 
   constructor(store: DocStore) {
     this.store = store;
   }
 
   enqueue(noteId: string, update: Uint8Array): Promise<void> {
+    const encoded = bytesToBase64(update);
     return this.serialized(async () => {
-      const state = await this.readState();
-      const list = state[noteId] ?? [];
-      list.push(bytesToBase64(update));
-      state[noteId] = list;
-      await this.writeState(state);
+      const list = this.pending.get(noteId) ?? [];
+      list.push(encoded);
+      this.pending.set(noteId, list);
+      await this.flushPendingLocked();
+    });
+  }
+
+  flushPending(): Promise<void> {
+    return this.serialized(async () => {
+      await this.flushPendingLocked();
     });
   }
 
   async peekCollapsed(): Promise<CollapsedOutboxItem[]> {
     let result: CollapsedOutboxItem[] = [];
     await this.serialized(async () => {
-      const state = await this.readState();
+      const state = await this.readCombinedState();
       result = Object.entries(state)
         .filter(([, items]) => items.length > 0)
         .map(([noteId, items]) => {
@@ -62,37 +69,80 @@ export class SyncOutbox {
         return;
       }
       const state = await this.readState();
+      const pendingAckTrim = new Map<string, number>();
+
       for (const [noteId, count] of ackedCounts.entries()) {
-        const list = state[noteId];
-        if (!list) {
+        if (count <= 0) {
           continue;
         }
-        const remaining = list.slice(count);
+        const list = state[noteId] ?? [];
+        const kvRemoved = Math.min(list.length, count);
+        const remaining = list.slice(kvRemoved);
         if (remaining.length === 0) {
           delete state[noteId];
         } else {
           state[noteId] = remaining;
         }
+        const leftToAck = count - kvRemoved;
+        if (leftToAck > 0) {
+          pendingAckTrim.set(noteId, leftToAck);
+        }
       }
+
       await this.writeState(state);
+
+      for (const [noteId, trimCount] of pendingAckTrim.entries()) {
+        const pendingList = this.pending.get(noteId);
+        if (!pendingList) {
+          continue;
+        }
+        const remainingPending = pendingList.slice(trimCount);
+        if (remainingPending.length === 0) {
+          this.pending.delete(noteId);
+        } else {
+          this.pending.set(noteId, remainingPending);
+        }
+      }
     });
   }
 
   clear(): Promise<void> {
     return this.serialized(async () => {
       await this.writeState({});
+      this.pending.clear();
     });
   }
 
   async size(): Promise<number> {
     let total = 0;
     await this.serialized(async () => {
-      const state = await this.readState();
+      const state = await this.readCombinedState();
       for (const items of Object.values(state)) {
         total += items.length;
       }
     });
     return total;
+  }
+
+  private async flushPendingLocked(): Promise<void> {
+    if (this.pending.size === 0) {
+      return;
+    }
+    const state = await this.readCombinedState();
+    await this.writeState(state);
+    this.pending.clear();
+  }
+
+  private async readCombinedState(): Promise<OutboxState> {
+    const state = await this.readState();
+    for (const [noteId, pendingList] of this.pending.entries()) {
+      if (pendingList.length === 0) {
+        continue;
+      }
+      const existing = state[noteId] ?? [];
+      state[noteId] = [...existing, ...pendingList];
+    }
+    return state;
   }
 
   private serialized(fn: () => Promise<void>): Promise<void> {

@@ -138,6 +138,95 @@ describe('SyncOutbox', () => {
     await outbox.ackCounts(new Map([['note-1', 2]]));
     expect(await outbox.peekCollapsed()).toEqual([]);
   });
+
+  it('keeps updates in memory across failed KV writes, preserves order, and flushes on flushPending()', async () => {
+    const store = new MemoryDocStore();
+    let failOutboxWrite = true;
+    const origSet = store.kv.set.bind(store.kv);
+    store.kv.set = async (k: string, v: string) => {
+      if (k === 'sync:outbox:v1' && failOutboxWrite) {
+        throw new Error('QuotaExceededError');
+      }
+      return origSet(k, v);
+    };
+
+    const outbox = new SyncOutbox(store);
+    const doc = new Y.Doc();
+    const updates: Uint8Array[] = [];
+    doc.on('update', (u: Uint8Array) => updates.push(u));
+    doc.getText('body').insert(0, 'Hello');
+    doc.getText('body').insert(5, ' World');
+
+    await expect(outbox.enqueue('note-1', updates[0]!)).rejects.toThrow('QuotaExceededError');
+    expect(await outbox.size()).toBe(1);
+    const peekedDuringFailure = await outbox.peekCollapsed();
+    expect(peekedDuringFailure).toHaveLength(1);
+    expect(peekedDuringFailure[0]!.count).toBe(1);
+
+    failOutboxWrite = false;
+    await outbox.enqueue('note-1', updates[1]!);
+    expect(await outbox.size()).toBe(2);
+
+    const collapsed = await outbox.peekCollapsed();
+    expect(collapsed).toHaveLength(1);
+    expect(collapsed[0]!.count).toBe(2);
+
+    const rehydrated = new Y.Doc();
+    Y.applyUpdate(rehydrated, collapsed[0]!.update);
+    expect(rehydrated.getText('body').toString()).toBe('Hello World');
+
+    // Also verify flushPending() persists a failed enqueue when called directly
+    failOutboxWrite = true;
+    doc.getText('body').insert(11, '!');
+    await expect(outbox.enqueue('note-1', updates[2]!)).rejects.toThrow('QuotaExceededError');
+    failOutboxWrite = false;
+    await outbox.flushPending();
+    expect(await outbox.size()).toBe(3);
+    const freshOutbox = new SyncOutbox(store);
+    expect(await freshOutbox.size()).toBe(3);
+  });
+
+  it('ackCounts during a pending failure never removes an update that was not in the acknowledged batch', async () => {
+    const store = new MemoryDocStore();
+    let failOutboxWrite = false;
+    const origSet = store.kv.set.bind(store.kv);
+    store.kv.set = async (k: string, v: string) => {
+      if (k === 'sync:outbox:v1' && failOutboxWrite) {
+        throw new Error('QuotaExceededError');
+      }
+      return origSet(k, v);
+    };
+
+    const outbox = new SyncOutbox(store);
+    const doc = new Y.Doc();
+    const updates: Uint8Array[] = [];
+    doc.on('update', (u: Uint8Array) => updates.push(u));
+    doc.getText('body').insert(0, 'First');
+    doc.getText('body').insert(5, ' Second');
+
+    await outbox.enqueue('note-1', updates[0]!);
+    const peeked = await outbox.peekCollapsed();
+    expect(peeked).toHaveLength(1);
+    expect(peeked[0]!.count).toBe(1);
+
+    // Second update arrives while storage is full and fails to write
+    failOutboxWrite = true;
+    await expect(outbox.enqueue('note-1', updates[1]!)).rejects.toThrow('QuotaExceededError');
+
+    // Ack the batch of 1 that was peeked before the failed enqueue
+    failOutboxWrite = false;
+    await outbox.ackCounts(new Map([['note-1', 1]]));
+
+    expect(await outbox.size()).toBe(1);
+    const remaining = await outbox.peekCollapsed();
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]!.count).toBe(1);
+
+    const rehydrated = new Y.Doc();
+    Y.applyUpdate(rehydrated, updates[0]!);
+    Y.applyUpdate(rehydrated, remaining[0]!.update);
+    expect(rehydrated.getText('body').toString()).toBe('First Second');
+  });
 });
 
 describe('HttpSyncAdapter', () => {
@@ -596,6 +685,135 @@ describe('SyncEngine', () => {
     expect(await local.pull(0)).toEqual({ updates: [], registry: [], latestSeq: 0 });
     expect(await local.push([], [])).toEqual({ ackIds: [], latestSeq: 0 });
     expect((await local.healthCheck()).ok).toBe(true);
+  });
+
+  it('enqueueLocalUpdate writes nothing to KV while adapter is local', async () => {
+    const store = new MemoryDocStore();
+    const kvSetSpy = vi.spyOn(store.kv, 'set');
+    const engine = new SyncEngine({
+      store,
+      adapter: new LocalSyncAdapter(),
+      debounceMs: 60_000,
+      applyRemoteUpdate: () => {},
+      loadDocSnapshot: async () => null,
+      getRegistryEntry: async () => null,
+      listKnownDocIds: async () => [],
+    });
+
+    try {
+      await engine.enqueueLocalUpdate('n1', new Uint8Array([1, 2, 3]));
+      await engine.enqueueLocalUpdate('n1', new Uint8Array([4, 5, 6]));
+
+      expect(kvSetSpy).not.toHaveBeenCalled();
+      expect(await store.kv.get('sync:outbox:v1')).toBeNull();
+      expect(await new SyncOutbox(store).size()).toBe(0);
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  it('failing first pull keeps sync:needsFullEnqueue so a new engine on the same store pushes everything', async () => {
+    const store = new MemoryDocStore();
+    await store.kv.set('sync:needsFullEnqueue', '1');
+
+    const doc1 = new Y.Doc();
+    doc1.getText('body').insert(0, 'Note one');
+    const snap1 = Y.encodeStateAsUpdate(doc1);
+
+    const doc2 = new Y.Doc();
+    doc2.getText('body').insert(0, 'Note two');
+    const snap2 = Y.encodeStateAsUpdate(doc2);
+
+    const snapshots = new Map<string, Uint8Array>([
+      ['n1', snap1],
+      ['n2', snap2],
+    ]);
+
+    const failingRemote = createMockRemoteAdapter();
+    failingRemote.pull = async () => {
+      throw new Error('Network down');
+    };
+
+    const engine1 = new SyncEngine({
+      store,
+      adapter: failingRemote,
+      applyRemoteUpdate: () => {},
+      loadDocSnapshot: async (id) => snapshots.get(id) ?? null,
+      getRegistryEntry: async (id, enc) => toRegistryEntry(makeNoteMeta(id), enc),
+      listKnownDocIds: async () => ['n1', 'n2'],
+    });
+
+    await expect(engine1.syncNow()).rejects.toThrow('Network down');
+    expect(failingRemote.pushCalls).toHaveLength(0);
+    expect(await store.kv.get('sync:needsFullEnqueue')).toBe('1');
+    engine1.dispose();
+
+    const workingRemote = createMockRemoteAdapter();
+    const engine2 = new SyncEngine({
+      store,
+      adapter: workingRemote,
+      applyRemoteUpdate: () => {},
+      loadDocSnapshot: async (id) => snapshots.get(id) ?? null,
+      getRegistryEntry: async (id, enc) => toRegistryEntry(makeNoteMeta(id), enc),
+      listKnownDocIds: async () => ['n1', 'n2'],
+    });
+
+    await engine2.syncNow();
+    expect(workingRemote.pushCalls).toHaveLength(1);
+    const pushedIds = workingRemote.pushCalls[0]!.updates.map((u) => u.noteId).sort();
+    expect(pushedIds).toEqual(['n1', 'n2']);
+    expect(await store.kv.get('sync:needsFullEnqueue')).toBe('');
+    engine2.dispose();
+  });
+
+  it('failed KV write on enqueueLocalUpdate then success pushes both updates in order', async () => {
+    const store = new MemoryDocStore();
+    let failFirstOutboxWrite = true;
+    const origSet = store.kv.set.bind(store.kv);
+    store.kv.set = async (k: string, v: string) => {
+      if (k === 'sync:outbox:v1' && failFirstOutboxWrite) {
+        failFirstOutboxWrite = false;
+        throw new Error('QuotaExceededError');
+      }
+      return origSet(k, v);
+    };
+
+    const adapter = createMockRemoteAdapter();
+    const engine = new SyncEngine({
+      store,
+      adapter,
+      debounceMs: 60_000,
+      applyRemoteUpdate: () => {},
+      loadDocSnapshot: async () => null,
+      getRegistryEntry: async (id, enc) => toRegistryEntry(makeNoteMeta(id), enc),
+      listKnownDocIds: async () => ['n1'],
+    });
+
+    try {
+      const doc = new Y.Doc();
+      const updates: Uint8Array[] = [];
+      doc.on('update', (u: Uint8Array) => updates.push(u));
+      doc.getText('body').insert(0, 'Hello');
+      doc.getText('body').insert(5, ' World');
+
+      await expect(engine.enqueueLocalUpdate('n1', updates[0]!)).rejects.toThrow(
+        'QuotaExceededError',
+      );
+      await engine.enqueueLocalUpdate('n1', updates[1]!);
+
+      await engine.push();
+      expect(adapter.pushCalls).toHaveLength(1);
+      expect(adapter.pushCalls[0]!.updates).toHaveLength(1);
+
+      const pushed = adapter.pushCalls[0]!.updates[0]!;
+      expect(pushed.noteId).toBe('n1');
+      const remoteDoc = new Y.Doc();
+      const bytes = Uint8Array.from(atob(pushed.payloadB64), (c) => c.charCodeAt(0));
+      Y.applyUpdate(remoteDoc, bytes);
+      expect(remoteDoc.getText('body').toString()).toBe('Hello World');
+    } finally {
+      engine.dispose();
+    }
   });
 });
 

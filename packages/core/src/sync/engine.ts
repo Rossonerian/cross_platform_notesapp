@@ -21,6 +21,7 @@ const CURSOR_KV_KEY = 'sync:cursor';
 const E2EE_META_KV_KEY = 'sync:e2ee:meta';
 const NOTE_COUNTS_KV_KEY = 'sync:note-update-counts';
 const CLIENT_ID_KV_KEY = 'sync:client-id';
+const NEEDS_FULL_ENQUEUE_KV_KEY = 'sync:needsFullEnqueue';
 
 const MAX_PBKDF2_ITERATIONS = 5_000_000;
 const MIN_SALT_BYTES = 16;
@@ -101,6 +102,7 @@ export class SyncEngine {
   private e2eeEnabled = false;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private syncInFlight: Promise<void> | null = null;
+  private syncPaused = false;
 
   constructor(opts: SyncEngineOptions) {
     this.store = opts.store;
@@ -153,6 +155,17 @@ export class SyncEngine {
     }
   }
 
+  setSyncPaused(paused: boolean): void {
+    this.syncPaused = paused;
+    if (paused) {
+      this.clearDebounce();
+    }
+  }
+
+  flushOutbox(): Promise<void> {
+    return this.outbox.flushPending();
+  }
+
   dispose(): void {
     this.clearDebounce();
   }
@@ -167,12 +180,11 @@ export class SyncEngine {
   }
 
   async enqueueLocalUpdate(noteId: string, update: Uint8Array): Promise<void> {
+    if (this.adapter.name === 'local' || this.syncPaused) {
+      return;
+    }
     await this.outbox.enqueue(noteId, update);
-    if (
-      this.adapter.name !== 'local' &&
-      this.isOnline() &&
-      (!this.e2eeEnabled || this.e2eeKey !== null)
-    ) {
+    if (this.isOnline() && (!this.e2eeEnabled || this.e2eeKey !== null)) {
       this.scheduleSync();
     }
   }
@@ -265,6 +277,7 @@ export class SyncEngine {
       throw new Error('Cannot push while vault is locked without an unlocked E2EE key');
     }
 
+    await this.ensureFullEnqueueIfNeeded();
     const batch = await this.outbox.peekCollapsed();
     if (batch.length === 0) {
       return;
@@ -389,6 +402,7 @@ export class SyncEngine {
     }
 
     if (this.adapter.name !== 'local') {
+      await this.ensureFullEnqueueIfNeeded();
       const compactUpToSeq = await this.getCursor();
       const clientId = await this.getOrCreateClientId();
       const docIds = await this.listKnownDocIds();
@@ -487,6 +501,10 @@ export class SyncEngine {
       return;
     }
 
+    if (this.syncPaused) {
+      return;
+    }
+
     if (!this.isOnline()) {
       this.setStatus('offline');
       return;
@@ -510,6 +528,9 @@ export class SyncEngine {
   }
 
   private scheduleSync(): void {
+    if (this.syncPaused) {
+      return;
+    }
     this.clearDebounce();
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = null;
@@ -529,6 +550,15 @@ export class SyncEngine {
   private setStatus(status: SyncStatus, error: string | null = null): void {
     this.status = status;
     this.onStatusChange?.(status, error);
+  }
+
+  private async ensureFullEnqueueIfNeeded(): Promise<void> {
+    const flag = await this.store.kv.get(NEEDS_FULL_ENQUEUE_KV_KEY);
+    if (flag !== '1') {
+      return;
+    }
+    await this.enqueueFullVault();
+    await this.store.kv.set(NEEDS_FULL_ENQUEUE_KV_KEY, '');
   }
 
   private async hydrateE2eeState(): Promise<void> {

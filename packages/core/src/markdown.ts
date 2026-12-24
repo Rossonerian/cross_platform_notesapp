@@ -124,7 +124,7 @@ export function extractExcerpt(body: string, max = 200): string {
   for (let i = startIndex; i < lines.length; i++) {
     const info = lines[i];
     if (!info || info.inFence) continue;
-    const stripped = stripMarkdownMarkers(info.raw);
+    const stripped = stripMarkdownMarkers(info.raw).replace(/^\[![a-z]+\][+-]?\s*/i, '');
     if (stripped.length > 0) {
       parts.push(stripped);
     }

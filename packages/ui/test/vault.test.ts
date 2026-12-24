@@ -468,4 +468,309 @@ describe('VaultController unit & integration tests', () => {
 
     await controller.dispose();
   });
+
+  it('opens the daily note for a link to its date, even when that day has a title', async () => {
+    const store = new IndexedDbDocStore();
+    const controller = new VaultController(
+      store,
+      createTestBridge(store.kv),
+      () => new Date('2026-12-14T12:00:00.000Z'),
+    );
+    await controller.init();
+    const todayId = controller.getTodayNoteId();
+    const doc = await controller.openNote(todayId);
+    doc.getText('body').insert(0, 'Some first line');
+    await controller.flush();
+    expect(await controller.openOrCreateByTitle(controller.getTodayDate())).toBe(todayId);
+    await controller.dispose();
+  });
+
+  it('empties non-empty sync:outbox:v1 at init without syncConfig and keeps it when syncConfig exists', async () => {
+    const storeNoConfig = new IndexedDbDocStore();
+    await storeNoConfig.kv.set('sync:outbox:v1', JSON.stringify({ 'old-note': ['AQ=='] }));
+    const controllerNoConfig = new VaultController(
+      storeNoConfig,
+      createTestBridge(storeNoConfig.kv),
+      () => new Date('2026-12-14T12:00:00.000Z'),
+    );
+    await controllerNoConfig.init();
+    expect(await storeNoConfig.kv.get('sync:outbox:v1')).toBe('');
+    await controllerNoConfig.dispose();
+
+    await resetDefaultDb();
+
+    const storeWithConfig = new IndexedDbDocStore();
+    const preservedOutbox = JSON.stringify({ 'queued-note': ['AQ=='] });
+    await storeWithConfig.kv.set(
+      'syncConfig',
+      JSON.stringify({ provider: 'edge', url: 'https://sync.example.com' }),
+    );
+    await storeWithConfig.kv.set('sync:outbox:v1', preservedOutbox);
+    const offlineFetch: typeof fetch = async () => {
+      throw new Error('offline');
+    };
+    const controllerWithConfig = new VaultController(
+      storeWithConfig,
+      createTestBridge(storeWithConfig.kv),
+      () => new Date('2026-12-14T12:00:00.000Z'),
+      { fetchImpl: offlineFetch },
+    );
+    await controllerWithConfig.init();
+    expect(await storeWithConfig.kv.get('sync:outbox:v1')).toBe(preservedOutbox);
+    await controllerWithConfig.dispose();
+  });
+
+  it('connecting after offline edits via bootstrapEdge pushes all notes and clears sync:needsFullEnqueue', async () => {
+    const store = new IndexedDbDocStore();
+    const pushedNoteIds = new Set<string>();
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/v1/pair/create')) {
+        return new Response(
+          JSON.stringify({
+            code: '123456',
+            vaultId: 'unused',
+            expiresAt: '2026-12-15T00:00:00.000Z',
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/v1/pair/claim')) {
+        return new Response(
+          JSON.stringify({
+            token: 'tok-1',
+            deviceId: 'dev-1',
+            vaultId: 'vault-1',
+            e2ee: { enabled: false, kdfSalt: null, kdfIterations: null, keyCheck: null },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/v1/sync/pull')) {
+        return new Response(
+          JSON.stringify({ updates: [], registry: [], latestSeq: 0, hasMore: false }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/v1/sync/push')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          updates?: Array<{ clientUpdateId: string; noteId: string }>;
+        };
+        const ackIds: string[] = [];
+        for (const u of body.updates ?? []) {
+          pushedNoteIds.add(u.noteId);
+          ackIds.push(u.clientUpdateId);
+        }
+        return new Response(JSON.stringify({ ackIds, latestSeq: 1 }), { status: 200 });
+      }
+      if (url.endsWith('/v1/vault')) {
+        return new Response(
+          JSON.stringify({
+            vaultId: 'vault-1',
+            e2ee: { enabled: false, kdfSalt: null, kdfIterations: null, keyCheck: null },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const controller = new VaultController(
+      store,
+      createTestBridge(store.kv),
+      () => new Date('2026-12-14T12:00:00.000Z'),
+      { fetchImpl: mockFetch, syncDebounceMs: 60_000 },
+    );
+    await controller.init();
+
+    const offlineNoteId = await controller.createNote('note', 'Offline Note');
+    const offlineDoc = await controller.openNote(offlineNoteId);
+    offlineDoc.getText('body').insert(offlineDoc.getText('body').length, 'Written offline');
+    const todayId = controller.getTodayNoteId();
+    const todayDoc = await controller.openNote(todayId);
+    todayDoc.getText('body').insert(0, 'Today offline edit');
+    await controller.flush();
+
+    // Local mode must not write to sync:outbox:v1
+    expect(await store.kv.get('sync:outbox:v1')).toBeNull();
+
+    await controller.bootstrapEdge('https://sync.example.com', 'bootstrap-secret', 'Mac');
+
+    expect(pushedNoteIds.has(offlineNoteId)).toBe(true);
+    expect(pushedNoteIds.has(todayId)).toBe(true);
+    expect(await store.kv.get('sync:needsFullEnqueue')).toBe('');
+
+    await controller.disconnectSync();
+    expect(await store.kv.get('sync:needsFullEnqueue')).toBe('');
+    await controller.dispose();
+  });
+
+  it('pairEdge adopts new vaultId without pushing old daily note IDs', async () => {
+    const store = new IndexedDbDocStore();
+    const pushedNoteIds = new Set<string>();
+    const remoteVaultId = newId();
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/v1/pair/claim')) {
+        return new Response(
+          JSON.stringify({
+            token: 'tok-2',
+            deviceId: 'dev-2',
+            vaultId: remoteVaultId,
+            e2ee: { enabled: false, kdfSalt: null, kdfIterations: null, keyCheck: null },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/v1/sync/pull')) {
+        return new Response(
+          JSON.stringify({ updates: [], registry: [], latestSeq: 0, hasMore: false }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/v1/sync/push')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          updates?: Array<{ clientUpdateId: string; noteId: string }>;
+        };
+        const ackIds: string[] = [];
+        for (const u of body.updates ?? []) {
+          pushedNoteIds.add(u.noteId);
+          ackIds.push(u.clientUpdateId);
+        }
+        return new Response(JSON.stringify({ ackIds, latestSeq: 1 }), { status: 200 });
+      }
+      if (url.endsWith('/v1/vault')) {
+        return new Response(
+          JSON.stringify({
+            vaultId: remoteVaultId,
+            e2ee: { enabled: false, kdfSalt: null, kdfIterations: null, keyCheck: null },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const controller = new VaultController(
+      store,
+      createTestBridge(store.kv),
+      () => new Date('2026-12-14T12:00:00.000Z'),
+      { fetchImpl: mockFetch, syncDebounceMs: 60_000 },
+    );
+    await controller.init();
+
+    const oldTodayId = controller.getTodayNoteId();
+    const oldTodayDoc = await controller.openNote(oldTodayId);
+    oldTodayDoc.getText('body').insert(0, 'Local today content');
+    await controller.flush();
+
+    await controller.pairEdge('https://sync.example.com', 'PAIR12', 'Phone');
+
+    const newTodayId = dailyNoteId(remoteVaultId, '2026-12-14');
+    expect(pushedNoteIds.has(oldTodayId)).toBe(false);
+    expect(pushedNoteIds.has(newTodayId)).toBe(true);
+    expect(await store.kv.get('sync:needsFullEnqueue')).toBe('');
+
+    await controller.dispose();
+  });
+
+  it('flush() repairs pending outbox updates after an enqueue KV failure', async () => {
+    const store = new IndexedDbDocStore();
+    const pushedBodies: string[] = [];
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/v1/pair/create')) {
+        return new Response(
+          JSON.stringify({
+            code: '123456',
+            vaultId: 'v1',
+            expiresAt: '2026-12-15T00:00:00.000Z',
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/v1/pair/claim')) {
+        return new Response(
+          JSON.stringify({
+            token: 'tok-3',
+            deviceId: 'dev-3',
+            vaultId: 'v1',
+            e2ee: { enabled: false, kdfSalt: null, kdfIterations: null, keyCheck: null },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/v1/sync/pull')) {
+        return new Response(
+          JSON.stringify({ updates: [], registry: [], latestSeq: 0, hasMore: false }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/v1/sync/push')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          updates?: Array<{ clientUpdateId: string; noteId: string; payloadB64: string }>;
+        };
+        const ackIds: string[] = [];
+        for (const u of body.updates ?? []) {
+          ackIds.push(u.clientUpdateId);
+          const doc = new Y.Doc();
+          const bytes = Uint8Array.from(atob(u.payloadB64), (c) => c.charCodeAt(0));
+          Y.applyUpdate(doc, bytes);
+          pushedBodies.push(doc.getText('body').toString());
+          doc.destroy();
+        }
+        return new Response(JSON.stringify({ ackIds, latestSeq: 1 }), { status: 200 });
+      }
+      if (url.endsWith('/v1/vault')) {
+        return new Response(
+          JSON.stringify({
+            vaultId: 'v1',
+            e2ee: { enabled: false, kdfSalt: null, kdfIterations: null, keyCheck: null },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const controller = new VaultController(
+      store,
+      createTestBridge(store.kv),
+      () => new Date('2026-12-14T12:00:00.000Z'),
+      { fetchImpl: mockFetch, syncDebounceMs: 60_000 },
+    );
+    await controller.init();
+    await controller.bootstrapEdge('https://sync.example.com', 'secret', 'Mac');
+    pushedBodies.length = 0;
+
+    // Simulate storage full on sync:outbox:v1 when user edits a note
+    let failOutbox = true;
+    const origSet = store.kv.set.bind(store.kv);
+    store.kv.set = async (k: string, v: string) => {
+      if (k === 'sync:outbox:v1' && failOutbox) {
+        throw new Error('QuotaExceededError');
+      }
+      return origSet(k, v);
+    };
+
+    const noteId = await controller.createNote('note', 'Queued Repair');
+    const noteDoc = await controller.openNote(noteId);
+    noteDoc.getText('body').insert(noteDoc.getText('body').length, 'Saved after retry');
+
+    // Allow microtasks for onDocUpdate's async enqueueLocalUpdate rejection to be caught cleanly
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+
+    // Storage space is freed and user clicks "Try again" -> controller.flush()
+    failOutbox = false;
+    await controller.flush();
+    expect(await store.kv.get('sync:outbox:v1')).toContain(noteId);
+
+    await controller.syncNow();
+    expect(pushedBodies.some((b) => b.includes('Saved after retry'))).toBe(true);
+
+    await controller.dispose();
+  });
 });

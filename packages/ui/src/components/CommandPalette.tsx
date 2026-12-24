@@ -54,7 +54,7 @@ export function CommandPalette({
   const listboxId = useId();
   const optionPrefix = useId();
 
-  useFocusTrap({
+  const skipFocusRestore = useFocusTrap({
     open,
     containerRef,
     onEscape: onClose,
@@ -231,8 +231,17 @@ export function CommandPalette({
   }
 
   const executeAction = (action: PaletteAction): void => {
+    const staysHere = action.category === 'Appearance' || action.category === 'Backup';
+    if (!staysHere) skipFocusRestore();
     onClose();
     action.run();
+    if (!staysHere) {
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body) {
+          document.querySelector<HTMLElement>('.main-content')?.focus({ preventScroll: true });
+        }
+      });
+    }
   };
 
   return (

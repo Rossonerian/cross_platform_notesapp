@@ -138,6 +138,12 @@ describe('extractTitle', () => {
 });
 
 describe('extractExcerpt', () => {
+  it('leaves out callout codes such as [!tip]', () => {
+    expect(extractExcerpt('# Title\n\n> [!tip] Stays here\n> [!note]\n> Second')).toBe(
+      'Stays here Second',
+    );
+  });
+
   it('excludes title line, collapses whitespace, and respects max length', () => {
     const md = '# My Title\n\nFirst   paragraph\nwith **bold**   text.';
     expect(extractExcerpt(md, 200)).toBe('First paragraph with bold text.');

@@ -217,6 +217,7 @@ export function App({ bridge, kv }: AppProps) {
         if (settingsOpen || quickCaptureOpen) {
           return;
         }
+        useUiStore.getState().activeActionMenuClose?.();
         setPaletteOpen(!useUiStore.getState().paletteOpen);
       }
     };
@@ -342,11 +343,14 @@ export function App({ bridge, kv }: AppProps) {
       setThemeId(nextTheme);
       void kv.set(THEME_KV_KEY, nextTheme);
       if (nextTheme === 'material-you') {
-        void bridge.getSystemAccentSeed().then((sysSeed) => {
-          if (sysSeed !== null && /^#[0-9a-fA-F]{6}$/.test(sysSeed)) {
-            setSeedColor(sysSeed);
-          }
-        });
+        // The system colour is only a default: a colour the user picked and saved wins.
+        void Promise.all([kv.get(SEED_COLOR_KV_KEY), bridge.getSystemAccentSeed()]).then(
+          ([savedSeed, sysSeed]) => {
+            if (!savedSeed && sysSeed !== null && /^#[0-9a-fA-F]{6}$/.test(sysSeed)) {
+              setSeedColor(sysSeed);
+            }
+          },
+        );
       }
     },
     [bridge, setThemeId, setSeedColor, kv],
@@ -427,7 +431,13 @@ export function App({ bridge, kv }: AppProps) {
   );
 
   const handleClearDemoNotes = useCallback(async () => {
-    const cleared = await vault.clearDemoNotes();
+    let cleared: number;
+    try {
+      cleared = await vault.clearDemoNotes();
+    } catch {
+      showToast({ kind: 'error', text: 'Could not clear the demo notes.' });
+      return;
+    }
     showToast({
       kind: 'info',
       text:
@@ -561,7 +571,7 @@ export function App({ bridge, kv }: AppProps) {
         </aside>
       )}
 
-      <main className="main-content">
+      <main className="main-content" tabIndex={-1}>
         {startError !== null && !ready ? (
           <div className="editor-surface" role="alert">
             <div className="editor-body">

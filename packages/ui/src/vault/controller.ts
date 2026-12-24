@@ -48,6 +48,7 @@ const SYNC_CURSOR_KV_KEY = 'sync:cursor';
 const SYNC_E2EE_META_KV_KEY = 'sync:e2ee:meta';
 const SYNC_OUTBOX_KV_KEY = 'sync:outbox:v1';
 const SYNC_NOTE_COUNTS_KV_KEY = 'sync:note-update-counts';
+const SYNC_NEEDS_FULL_ENQUEUE_KV_KEY = 'sync:needsFullEnqueue';
 const EDGE_TOKEN_SECURE_KEY = 'sync:edge:token';
 const EDGE_DEVICE_ID_SECURE_KEY = 'sync:edge:deviceId';
 const E2EE_KEY_SECURE_KEY = 'sync:e2ee:key';
@@ -204,6 +205,14 @@ export class VaultController {
     const seededOnce = await this.store.kv.get(SEEDED_ONCE_KV_KEY);
     const rawSyncConfig = await this.store.kv.get(SYNC_CONFIG_KV_KEY);
     const hasSyncConfig = rawSyncConfig !== null && rawSyncConfig.length > 0;
+    if (!hasSyncConfig) {
+      const existingOutbox = await this.store.kv.get(SYNC_OUTBOX_KV_KEY);
+      if (existingOutbox !== null && existingOutbox.length > 0) {
+        await this.store.kv.set(SYNC_OUTBOX_KV_KEY, '').catch(() => {
+          // Only frees space: a full disk must not stop the app from opening
+        });
+      }
+    }
     if (this.knownDocIds.size === 0 && seededOnce !== 'true' && !hasSyncConfig) {
       const seedTs = this.now().toISOString();
       for (const seedNote of SEED_NOTES) {
@@ -345,7 +354,9 @@ export class VaultController {
   async openOrCreateByTitle(title: string): Promise<string> {
     const normalized = title.trim().toLowerCase();
     for (const meta of Object.values(this.metaIndex)) {
-      if (meta.deletedAt === null && meta.title.trim().toLowerCase() === normalized) {
+      const matches =
+        meta.title.trim().toLowerCase() === normalized || meta.dailyDate === normalized;
+      if (meta.deletedAt === null && matches) {
         return meta.id;
       }
     }
@@ -762,6 +773,7 @@ export class VaultController {
       deviceId: claimed.deviceId,
     };
     this.syncConfig = config;
+    await this.store.kv.set(SYNC_NEEDS_FULL_ENQUEUE_KV_KEY, '1');
     await this.store.kv.set(SYNC_CONFIG_KV_KEY, JSON.stringify(config));
 
     const adapter = new HttpSyncAdapter({
@@ -773,7 +785,7 @@ export class VaultController {
     this.supabaseAdapter = null;
     this.syncEngine.setAdapter(adapter);
 
-    await this.syncEngine.enqueueFullVault();
+    // Queued by the first push: see SYNC_NEEDS_FULL_ENQUEUE_KV_KEY.
     await this.syncNow();
   }
 
@@ -794,6 +806,7 @@ export class VaultController {
       deviceId: claimed.deviceId,
     };
     this.syncConfig = config;
+    await this.store.kv.set(SYNC_NEEDS_FULL_ENQUEUE_KV_KEY, '1');
     await this.store.kv.set(SYNC_CONFIG_KV_KEY, JSON.stringify(config));
 
     const adapter = new HttpSyncAdapter({
@@ -803,9 +816,13 @@ export class VaultController {
     });
     this.edgeAdapter = adapter;
     this.supabaseAdapter = null;
-    this.syncEngine.setAdapter(adapter);
-
-    await this.adoptVaultId(claimed.vaultId);
+    this.syncEngine.setSyncPaused(true);
+    try {
+      this.syncEngine.setAdapter(adapter);
+      await this.adoptVaultId(claimed.vaultId);
+    } finally {
+      this.syncEngine.setSyncPaused(false);
+    }
     if (!claimed.e2ee.enabled && this.syncEngine.isUnlocked()) {
       await this.syncNow();
     }
@@ -844,13 +861,18 @@ export class VaultController {
       anonKey,
     };
     this.syncConfig = config;
+    await this.store.kv.set(SYNC_NEEDS_FULL_ENQUEUE_KV_KEY, '1');
     await this.store.kv.set(SYNC_CONFIG_KV_KEY, JSON.stringify(config));
 
     this.supabaseAdapter = adapter;
     this.edgeAdapter = null;
-    this.syncEngine.setAdapter(adapter);
-
-    await this.adoptVaultId(vault.vaultId);
+    this.syncEngine.setSyncPaused(true);
+    try {
+      this.syncEngine.setAdapter(adapter);
+      await this.adoptVaultId(vault.vaultId);
+    } finally {
+      this.syncEngine.setSyncPaused(false);
+    }
     if (!vault.e2ee.enabled && this.syncEngine.isUnlocked()) {
       await this.syncNow();
     }
@@ -964,7 +986,6 @@ export class VaultController {
       });
     }
 
-    await this.syncEngine.enqueueFullVault();
     this.metaIndexDirty = true;
     await this.flush();
     this.notifyIndexSubscribers();
@@ -1056,6 +1077,7 @@ export class VaultController {
     await this.store.kv.set(SYNC_E2EE_META_KV_KEY, '');
     await this.store.kv.set(SYNC_OUTBOX_KV_KEY, '');
     await this.store.kv.set(SYNC_NOTE_COUNTS_KV_KEY, '');
+    await this.store.kv.set(SYNC_NEEDS_FULL_ENQUEUE_KV_KEY, '');
 
     this.syncEngine.dispose();
     this.syncConfig = null;
@@ -1208,7 +1230,10 @@ export class VaultController {
       if (typeof origin === 'string' && IGNORED_ORIGINS.has(origin)) {
         return;
       }
-      void this.syncEngine.enqueueLocalUpdate(id, update);
+      void this.syncEngine.enqueueLocalUpdate(id, update).catch(() => {
+        // The save-error banner already reports storage failures; pending updates
+        // stay in SyncOutbox memory and are flushed on the next successful flush.
+      });
     };
 
     metaMap.observe(onMeta);
@@ -1282,6 +1307,7 @@ export class VaultController {
     }
 
     await this.repo.flush();
+    await this.syncEngine.flushOutbox();
     await this.publishWidgetSafe();
   }
 

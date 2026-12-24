@@ -354,21 +354,14 @@ export function BoardView({ onOpenNote, onCreateNote }: BoardViewProps) {
       {filteredNotes.length === 0 ? (
         <div className="card" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '12px' }}>
           {showDeleted ? (
-            <p className="view-subtitle">No deleted notes.</p>
+            <p className="view-subtitle">
+              {selectedTag === null ? 'No deleted notes.' : `No deleted notes tagged #${selectedTag}.`}
+            </p>
           ) : showArchived ? (
-            <p className="view-subtitle">No archived notes.</p>
-          ) : selectedTag !== null ? (
-            <>
-              <p className="view-subtitle">No notes tagged #{selectedTag}.</p>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setSelectedTag(null)}
-              >
-                Show all
-              </button>
-            </>
-          ) : (
+            <p className="view-subtitle">
+              {selectedTag === null ? 'No archived notes.' : `No archived notes tagged #${selectedTag}.`}
+            </p>
+          ) : selectedTag === null ? (
             <>
               <p className="view-subtitle">No notes yet.</p>
               <button
@@ -379,6 +372,13 @@ export function BoardView({ onOpenNote, onCreateNote }: BoardViewProps) {
                 New note
               </button>
             </>
+          ) : (
+            <p className="view-subtitle">No notes tagged #{selectedTag}.</p>
+          )}
+          {selectedTag !== null && (
+            <button type="button" className="btn" onClick={() => setSelectedTag(null)}>
+              Show all
+            </button>
           )}
         </div>
       ) : (

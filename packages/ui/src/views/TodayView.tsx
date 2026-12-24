@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import * as Y from 'yjs';
 import { BacklinksDrawer } from '../components/BacklinksDrawer';
 import { NoteEditor } from '../editor/NoteEditor';
+import { useUiStore } from '../state/uiStore';
 import { useVault, useVaultIndex } from '../vault/context';
 
 export interface TodayViewProps {
@@ -82,6 +83,7 @@ function msUntilNextMidnight(): number {
 
 export function TodayView({ onOpenNote, onSelectTag }: TodayViewProps) {
   const vault = useVault();
+  const showToast = useUiStore((st) => st.showToast);
   const index = useVaultIndex();
 
   const [todayDate, setTodayDate] = useState<string>(() => localDateString(new Date()));
@@ -162,11 +164,16 @@ export function TodayView({ onOpenNote, onSelectTag }: TodayViewProps) {
 
   const handleOpenLink = useCallback(
     (target: string) => {
-      void vault.openOrCreateByTitle(target).then((id) => {
-        onOpenNote(id);
-      });
+      vault
+        .openOrCreateByTitle(target)
+        .then((id) => {
+          onOpenNote(id);
+        })
+        .catch(() => {
+          showToast({ kind: 'error', text: `Could not open ${target}.` });
+        });
     },
-    [vault, onOpenNote],
+    [vault, onOpenNote, showToast],
   );
 
   const tags = todayMeta?.tags ?? [];
@@ -220,9 +227,13 @@ export function TodayView({ onOpenNote, onSelectTag }: TodayViewProps) {
                         <input
                           type="checkbox"
                           checked={task.checked}
-                          onChange={() =>
-                            void vault.toggleCarried(todayDate, entry.sourceDate, task.line)
-                          }
+                          onChange={() => {
+                            vault
+                              .toggleCarried(todayDate, entry.sourceDate, task.line)
+                              .catch(() => {
+                                showToast({ kind: 'error', text: 'Could not save the task.' });
+                              });
+                          }}
                         />
                         <span>{task.text}</span>
                       </label>
@@ -329,7 +340,8 @@ export function TodayView({ onOpenNote, onSelectTag }: TodayViewProps) {
       <div style={{ marginTop: '16px' }}>
         <BacklinksDrawer
           noteId={todayId}
-          noteTitle={todayMeta?.title || todayDate}
+          noteTitle={todayMeta?.title ?? ''}
+          dailyDate={todayDate}
           index={index}
           onOpenNote={onOpenNote}
         />

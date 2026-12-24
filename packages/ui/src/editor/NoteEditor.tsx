@@ -113,7 +113,6 @@ export function NoteEditor({
   const onOpenLinkRef = useRef(onOpenLink);
   const onClickTagRef = useRef(onClickTag);
   const isCompact = useCompactViewport();
-  const [focused, setFocused] = useState(false);
 
   useEffect(() => {
     onOpenLinkRef.current = onOpenLink;
@@ -138,11 +137,6 @@ export function NoteEditor({
         ),
         keymap.of([...yUndoManagerKeymap, ...defaultKeymap, ...searchKeymap]),
         yCollab(yText, null, { undoManager }),
-        EditorView.updateListener.of((update) => {
-          if (update.focusChanged) {
-            setFocused(update.view.hasFocus);
-          }
-        }),
         createLivePreviewExtension({
           onOpenLink: (target) => onOpenLinkRef.current(target),
           onClickTag: (tag) => onClickTagRef.current?.(tag),
@@ -158,7 +152,6 @@ export function NoteEditor({
 
     return () => {
       viewRef.current = null;
-      setFocused(false);
       view.destroy();
       undoManager.destroy();
     };
@@ -207,8 +200,6 @@ export function NoteEditor({
       style={{
         padding: isCompact ? '20px' : '52px',
         border: embedded ? 'none' : undefined,
-        outline: focused ? '1px solid var(--focus-ring)' : undefined,
-        outlineOffset: focused ? '-1px' : undefined,
         cursor: 'text',
       }}
     >

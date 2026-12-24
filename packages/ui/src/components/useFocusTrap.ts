@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, type RefObject } from 'react';
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -40,7 +40,7 @@ export function useFocusTrap({
   onEscape,
   initialFocusRef,
   restoreFocus = true,
-}: UseFocusTrapOptions): void {
+}: UseFocusTrapOptions): () => void {
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const onEscapeRef = useRef(onEscape);
   onEscapeRef.current = onEscape;
@@ -130,4 +130,9 @@ export function useFocusTrap({
       }
     };
   }, [restoreFocus]);
+
+  /** Call when closing leads somewhere else, so focus does not jump back to the opener. */
+  return useCallback(() => {
+    previousFocusRef.current = null;
+  }, []);
 }

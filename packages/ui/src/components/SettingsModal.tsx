@@ -226,6 +226,19 @@ export function SettingsModal({
   });
 
   useEffect(() => {
+    if (open) {
+      setSyncLocalError(null);
+      setSyncMessage(null);
+    }
+  }, [open]);
+
+  const selectProviderTab = (tab: SyncProviderTab): void => {
+    setSyncLocalError(null);
+    setSyncMessage(null);
+    setProviderTab(tab);
+  };
+
+  useEffect(() => {
     if (syncConfig) {
       setProviderTab(syncConfig.provider);
       if (syncConfig.provider === 'edge') {
@@ -556,7 +569,7 @@ export function SettingsModal({
               type="button"
               className="settings-choice-btn"
               aria-pressed={providerTab === 'local'}
-              onClick={() => setProviderTab('local')}
+              onClick={() => selectProviderTab('local')}
             >
               Local-only
             </button>
@@ -564,7 +577,7 @@ export function SettingsModal({
               type="button"
               className="settings-choice-btn"
               aria-pressed={providerTab === 'edge'}
-              onClick={() => setProviderTab('edge')}
+              onClick={() => selectProviderTab('edge')}
             >
               Edge API
             </button>
@@ -572,7 +585,7 @@ export function SettingsModal({
               type="button"
               className="settings-choice-btn"
               aria-pressed={providerTab === 'supabase'}
-              onClick={() => setProviderTab('supabase')}
+              onClick={() => selectProviderTab('supabase')}
             >
               Supabase
             </button>
