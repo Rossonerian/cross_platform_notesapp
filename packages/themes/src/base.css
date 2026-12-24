@@ -1,10 +1,27 @@
+:root {
+  --note-red: #7A1F2B;
+  --note-green: #1F604D;
+  --note-amber: #875810;
+  --note-blue: #1B4D89;
+  --note-purple: #5B3A86;
+  --checkbox-ring: #78828F;
+}
+
+[data-mode='dark'] {
+  --note-red: #E58E98;
+  --note-green: #5EC2A2;
+  --note-amber: #DCA852;
+  --note-blue: #75B0EC;
+  --note-purple: #B79AE8;
+  --checkbox-ring: #7A8696;
+}
+
 .editor-body {
   max-width: clamp(68ch, 72ch, 74ch);
   width: 100%;
   margin-inline: auto;
   line-height: 1.65;
   font-family: var(--font-body);
-  background-color: var(--editor-bg);
   color: var(--editor-fg);
 }
 
@@ -33,7 +50,7 @@
   [role='button'],
   button,
   a,
-  input {
+  input:not([type='checkbox']):not([type='radio']) {
     min-height: 44px;
     min-width: 44px;
   }

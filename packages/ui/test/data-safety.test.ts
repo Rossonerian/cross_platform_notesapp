@@ -36,6 +36,31 @@ describe('note safety', () => {
     await phone.dispose();
   });
 
+  it('does not duplicate unchanged daily lines when re-importing an older backup after edits', async () => {
+    const vault = open(new MemoryDocStore());
+    await vault.init();
+    const todayId = vault.getTodayNoteId();
+    const body = (await vault.openNote(todayId)).getText('body');
+    body.insert(0, 'Morning note\nMeet Sam at 2pm\n- [ ] Buy milk');
+
+    const backup = exportVault([{ id: todayId, doc: await vault.openNote(todayId) }]);
+
+    // Edit a line and check off the task locally after the backup was taken.
+    body.delete(0, body.length);
+    body.insert(0, 'Morning note\nMeet Sam at 3pm\n- [x] Buy milk');
+
+    await vault.importFiles(backup);
+    const merged = body.toString();
+    expect(merged).toBe(
+      'Morning note\nMeet Sam at 3pm\n- [x] Buy milk\n\nMeet Sam at 2pm',
+    );
+
+    // Re-importing the same backup again changes nothing.
+    await vault.importFiles(backup);
+    expect(body.toString()).toBe(merged);
+    await vault.dispose();
+  });
+
   it('reports a failed save and clears the report after a retry', async () => {
     const store = new MemoryDocStore();
     const vault = open(store);

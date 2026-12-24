@@ -1,11 +1,16 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
+  NOTE_COLOR_PRESETS,
   TOKEN_KEYS,
   applyTheme,
   contrastRatio,
   getPack,
   getTokens,
   parseHex,
+  resolveNoteColor,
   tokensFromSeed,
   THEME_IDS,
   type Mode,
@@ -138,5 +143,75 @@ describe('theme registry', () => {
     for (const key of TOKEN_KEYS) {
       expect(props.get(`--${key}`)).toBe(expected[key]);
     }
+  });
+
+  it('lists 5 themes with loose-sheets first', () => {
+    expect(THEME_IDS).toEqual([
+      'loose-sheets',
+      'liquid-glass',
+      'material-you',
+      'pixel-art',
+      'vector-art',
+    ]);
+    expect(getPack('loose-sheets').label).toBe('Loose Sheets');
+  });
+});
+
+function parseBaseNoteColors(blockName: ':root' | "[data-mode='dark']"): Record<string, string> {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const baseCss = readFileSync(resolve(here, '../src/base.css'), 'utf8');
+  const escaped = blockName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const blockMatch = new RegExp(`${escaped}\\s*\\{([\\s\\S]*?)\\}`).exec(baseCss);
+  if (!blockMatch?.[1]) {
+    throw new Error(`Could not find ${blockName} block in base.css`);
+  }
+  const colors: Record<string, string> = {};
+  for (const match of blockMatch[1].matchAll(/--(note-(?:red|green|amber|blue|purple)):\s*(#[0-9a-fA-F]{6})\s*;/g)) {
+    if (match[1] && match[2]) {
+      colors[match[1]] = match[2];
+    }
+  }
+  return colors;
+}
+
+describe('note colour contrast and resolution', () => {
+  it('all 5 note colours meet >= 3:1 contrast on table and sheet in light and dark modes', () => {
+    const lightColors = parseBaseNoteColors(':root');
+    const darkColors = parseBaseNoteColors("[data-mode='dark']");
+
+    for (const mode of MODES) {
+      const palette = mode === 'light' ? lightColors : darkColors;
+      const tokens = getTokens('loose-sheets', mode);
+      const sheetBg = resolveSurfaceColor(tokens['surface-card'], tokens['surface-canvas']);
+      const tableBg = tokens['surface-canvas'];
+
+      for (const preset of NOTE_COLOR_PRESETS) {
+        const varName = `note-${preset.id}`;
+        const hex = palette[varName];
+        expect(hex, `missing --${varName} in ${mode} base.css`).toMatch(OPAQUE_HEX_RE);
+        expect(contrastRatio(hex!, tableBg), `${mode} ${varName} on table`).toBeGreaterThanOrEqual(3.0);
+        expect(contrastRatio(hex!, sheetBg), `${mode} ${varName} on sheet`).toBeGreaterThanOrEqual(3.0);
+      }
+    }
+  });
+
+  it('resolveNoteColor normalizes case and whitespace, maps seed hexes, and preserves unknown hexes', () => {
+    expect(NOTE_COLOR_PRESETS).toHaveLength(5);
+
+    expect(resolveNoteColor('#cf222e')).toBe('var(--note-red)');
+    expect(resolveNoteColor('#CF222E')).toBe('var(--note-red)');
+    expect(resolveNoteColor('  #2DA44E  ')).toBe('var(--note-green)');
+    expect(resolveNoteColor('#BF8700')).toBe('var(--note-amber)');
+    expect(resolveNoteColor('#2f6feb')).toBe('var(--note-blue)');
+    expect(resolveNoteColor('#8250DF')).toBe('var(--note-purple)');
+
+    // Seed hex aliases
+    expect(resolveNoteColor('#6750A4')).toBe('var(--note-purple)');
+    expect(resolveNoteColor('#006A6A')).toBe('var(--note-green)');
+    expect(resolveNoteColor('#8C4F00')).toBe('var(--note-amber)');
+
+    // Unknown hex & undefined
+    expect(resolveNoteColor('#123456')).toBe('#123456');
+    expect(resolveNoteColor(undefined)).toBeUndefined();
   });
 });

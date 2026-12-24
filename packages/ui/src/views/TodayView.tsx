@@ -2,7 +2,6 @@ import { extractTasks, getRollover, localDateString } from '@pebble/core';
 import { useCallback, useEffect, useState } from 'react';
 import * as Y from 'yjs';
 import { BacklinksDrawer } from '../components/BacklinksDrawer';
-import { Icon } from '../components/Icon';
 import { NoteEditor } from '../editor/NoteEditor';
 import { useVault, useVaultIndex } from '../vault/context';
 
@@ -16,21 +15,63 @@ interface RolloverEntry {
   markdown: string;
 }
 
-function formatDisplayDate(isoDate: string): string {
+function parseIsoDate(isoDate: string): Date | null {
   const parts = isoDate.split('-').map(Number);
   const year = parts[0];
   const month = parts[1];
   const day = parts[2];
-  if (year === undefined || month === undefined || day === undefined) {
-    return isoDate;
+  if (year === undefined || month === undefined || day === undefined || Number.isNaN(year) || Number.isNaN(month) || Number.isNaN(day)) {
+    return null;
   }
-  const date = new Date(year, month - 1, day);
+  return new Date(year, month - 1, day);
+}
+
+function formatWeekday(isoDate: string): string {
+  const date = parseIsoDate(isoDate);
+  if (!date) return isoDate;
+  return date.toLocaleDateString(undefined, { weekday: 'long' });
+}
+
+function formatFullDate(isoDate: string): string {
+  const date = parseIsoDate(isoDate);
+  if (!date) return isoDate;
   return date.toLocaleDateString(undefined, {
-    weekday: 'long',
     year: 'numeric',
     month: 'long',
     day: 'numeric',
   });
+}
+
+function formatRolloverDate(isoDate: string): string {
+  const date = parseIsoDate(isoDate);
+  if (!date) return isoDate;
+  return date.toLocaleDateString(undefined, {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+  });
+}
+
+function useCompactViewport(): boolean {
+  const [compact, setCompact] = useState(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return false;
+    }
+    return window.matchMedia('(max-width: 600px)').matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mq = window.matchMedia('(max-width: 600px)');
+    setCompact(mq.matches);
+    const onChange = (event: MediaQueryListEvent) => setCompact(event.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  return compact;
 }
 
 function msUntilNextMidnight(): number {
@@ -46,6 +87,7 @@ export function TodayView({ onOpenNote, onSelectTag }: TodayViewProps) {
   const [todayDate, setTodayDate] = useState<string>(() => localDateString(new Date()));
   const [todayDoc, setTodayDoc] = useState<Y.Doc | null>(null);
   const [rolloverEntries, setRolloverEntries] = useState<RolloverEntry[]>([]);
+  const isCompact = useCompactViewport();
 
   const todayId = vault.getTodayNoteId();
   const todayMeta = index[todayId];
@@ -128,54 +170,41 @@ export function TodayView({ onOpenNote, onSelectTag }: TodayViewProps) {
   );
 
   const tags = todayMeta?.tags ?? [];
+  const sheetPadX = isCompact ? '20px' : '52px';
 
   return (
-    <section className="view-container" aria-label="Today stream">
-      <header className="view-header">
-        <div>
-          <h1 className="view-title">{formatDisplayDate(todayDate)}</h1>
-          <p className="view-subtitle">{todayDate}</p>
-        </div>
-        <div className="view-toolbar">
-          <span className="badge">
-            <Icon name="today" size={14} />
-            <span>Daily Note</span>
-          </span>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => void syncTodayDoc()}
-          >
-            <Icon name="check" size={16} />
-            <span>Check Rollover</span>
-          </button>
-        </div>
-      </header>
-
-      {tags.length > 0 && (
-        <div className="board-filters" aria-label="Today tags">
-          {tags.map((tag) => (
-            <button
-              key={tag}
-              type="button"
-              className="chip"
-              onClick={() => onSelectTag?.(tag)}
-            >
-              #{tag}
-            </button>
-          ))}
-        </div>
-      )}
-
+    <section
+      className="view-container"
+      aria-label="Today stream"
+      style={{ maxWidth: '680px', marginInline: 'auto', gap: 0 }}
+    >
       {rolloverEntries.length > 0 && (
-        <div className="rollover-section">
+        <div
+          className="rollover-section"
+          style={{
+            width: 'calc(100% - 24px)',
+            maxWidth: '632px',
+            marginInline: 'auto',
+            gap: 0,
+          }}
+        >
           {rolloverEntries.map((entry) => {
             const tasks = extractTasks(entry.markdown);
             return (
-              <details key={entry.sourceDate} open className="card">
+              <details
+                key={entry.sourceDate}
+                open
+                className="card rollover-slip"
+                data-source-date={entry.sourceDate}
+                style={{
+                  backgroundColor: 'var(--surface-card)',
+                  border: '1px solid var(--border-subtle)',
+                  borderBottom: 'none',
+                  padding: '12px 20px',
+                }}
+              >
                 <summary className="rollover-summary">
-                  <span>{`Carried from ${entry.sourceDate}`}</span>
-                  <span className="badge">{tasks.length}</span>
+                  <span>{`From ${formatRolloverDate(entry.sourceDate)} (${tasks.length})`}</span>
                 </summary>
                 <ul className="rollover-list">
                   {tasks.map((task) => (
@@ -206,25 +235,105 @@ export function TodayView({ onOpenNote, onSelectTag }: TodayViewProps) {
         </div>
       )}
 
-      {todayDoc ? (
-        <NoteEditor
-          doc={todayDoc}
-          ariaLabel={`Today note for ${todayDate}`}
-          onOpenLink={handleOpenLink}
-          onClickTag={onSelectTag}
-        />
-      ) : (
-        <div className="editor-surface">
-          <div className="editor-body">Loading today&apos;s note...</div>
-        </div>
-      )}
+      <div
+        className="today-sheet"
+        style={{
+          backgroundColor: 'var(--surface-card)',
+          border: '1px solid var(--border-subtle)',
+          borderTop: '4px solid var(--text-primary)',
+        }}
+      >
+        <header
+          className="view-header"
+          style={{
+            margin: `0 ${sheetPadX}`,
+            padding: `${isCompact ? '20px' : '36px'} 0 16px`,
+            borderBottom: '1px solid var(--border-subtle)',
+            alignItems: 'baseline',
+          }}
+        >
+          <h1
+            className="view-title"
+            style={{
+              fontSize: isCompact ? '42px' : '50px',
+              lineHeight: 1.1,
+              fontWeight: 500,
+              letterSpacing: '-0.02em',
+            }}
+          >
+            {formatWeekday(todayDate)}
+          </h1>
+          <time dateTime={todayDate} className="view-subtitle">
+            {formatFullDate(todayDate)}
+          </time>
+        </header>
 
-      <BacklinksDrawer
-        noteId={todayId}
-        noteTitle={todayMeta?.title || todayDate}
-        index={index}
-        onOpenNote={onOpenNote}
-      />
+        {tags.length > 0 && (
+          <div
+            className="board-filters"
+            aria-label="Today tags"
+            style={{ padding: `12px ${sheetPadX} 0` }}
+          >
+            {tags.map((tag) => (
+              <button
+                key={tag}
+                type="button"
+                className="chip"
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  padding: '2px 0',
+                  color: 'var(--text-secondary)',
+                }}
+                onClick={() => onSelectTag?.(tag)}
+              >
+                #{tag}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {todayDoc ? (
+          <NoteEditor
+            doc={todayDoc}
+            ariaLabel={`Today note for ${todayDate}`}
+            variant="today"
+            embedded
+            onOpenLink={handleOpenLink}
+            onClickTag={onSelectTag}
+          />
+        ) : (
+          <div className="editor-surface" style={{ border: 'none', padding: isCompact ? '20px' : '52px' }}>
+            <div className="editor-body">Loading today&apos;s note...</div>
+          </div>
+        )}
+      </div>
+
+      <div style={{ marginTop: '12px', display: 'flex', justifyContent: 'flex-start' }}>
+        <button
+          type="button"
+          className="btn btn-sm"
+          style={{
+            border: 'none',
+            background: 'transparent',
+            padding: '4px 0',
+            color: 'var(--text-secondary)',
+            fontWeight: 500,
+          }}
+          onClick={() => void syncTodayDoc()}
+        >
+          Look for unfinished tasks
+        </button>
+      </div>
+
+      <div style={{ marginTop: '16px' }}>
+        <BacklinksDrawer
+          noteId={todayId}
+          noteTitle={todayMeta?.title || todayDate}
+          index={index}
+          onOpenNote={onOpenNote}
+        />
+      </div>
     </section>
   );
 }

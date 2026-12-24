@@ -1,5 +1,6 @@
 import '@pebble/themes/fonts.css';
 import '@pebble/themes/base.css';
+import '@pebble/themes/packs/loose-sheets.css';
 import '@pebble/themes/packs/liquid-glass.css';
 import '@pebble/themes/packs/material-you.css';
 import '@pebble/themes/packs/pixel-art.css';

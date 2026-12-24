@@ -238,3 +238,71 @@ export function unzipVault(bytes: Uint8Array): VaultFile[] {
 
   return files;
 }
+
+const DAILY_TASK_LINE_RE = /^([-*+])\s+\[(?: |x|X)\](?:\s+(.*))?$/;
+
+function canonicalDailyLine(trimmedLine: string): string {
+  const taskMatch = DAILY_TASK_LINE_RE.exec(trimmedLine);
+  if (taskMatch) {
+    const bullet = taskMatch[1] ?? '-';
+    const rest = taskMatch[2];
+    return rest !== undefined && rest.length > 0 ? `${bullet} [ ] ${rest}` : `${bullet} [ ]`;
+  }
+  return trimmedLine;
+}
+
+/**
+ * Merge an incoming daily note body into the local daily note body without
+ * removing or modifying local text, appending only missing lines in incoming order.
+ */
+export function mergeDailyBody(localBody: string, incomingBody: string): string {
+  const localLines = localBody.split('\n');
+  const localCounts = new Map<string, number>();
+
+  for (const line of localLines) {
+    const trimmed = line.trim();
+    if (trimmed.length === 0) continue;
+    const key = canonicalDailyLine(trimmed);
+    localCounts.set(key, (localCounts.get(key) ?? 0) + 1);
+  }
+
+  const incomingLines = incomingBody.replace(/\r\n/g, '\n').split('\n');
+  const missing: string[] = [];
+  let pendingBlank = false;
+
+  for (const line of incomingLines) {
+    const trimmed = line.trim();
+    if (trimmed.length === 0) {
+      if (missing.length > 0) {
+        pendingBlank = true;
+      }
+      continue;
+    }
+
+    const key = canonicalDailyLine(trimmed);
+    const remaining = localCounts.get(key) ?? 0;
+    if (remaining > 0) {
+      localCounts.set(key, remaining - 1);
+      continue;
+    }
+
+    if (pendingBlank) {
+      missing.push('');
+      pendingBlank = false;
+    }
+    missing.push(line);
+  }
+
+  if (missing.length === 0) {
+    return localBody;
+  }
+
+  const addition = missing.join('\n');
+  if (localBody.length === 0) {
+    return addition;
+  }
+  if (localBody.trim().length === 0) {
+    return localBody.endsWith('\n') ? `${localBody}\n${addition}` : `${localBody}\n\n${addition}`;
+  }
+  return `${localBody.replace(/\n+$/, '')}\n\n${addition}`;
+}

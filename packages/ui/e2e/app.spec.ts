@@ -3,6 +3,7 @@ import { zipVault, type VaultFile } from '@pebble/core';
 import { expect, test, type Page } from '@playwright/test';
 
 const THEME_LABELS: ReadonlyArray<{ id: string; label: string }> = [
+  { id: 'loose-sheets', label: 'Loose Sheets' },
   { id: 'liquid-glass', label: 'Liquid Glass' },
   { id: 'material-you', label: 'Material You' },
   { id: 'pixel-art', label: 'Pixel Art' },
@@ -59,17 +60,21 @@ test.describe('Pebble M1 Web App E2E', () => {
     await expect(page.getByRole('heading', { name: 'Welcome to Pebble' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Keyboard Shortcuts & Markdown' })).toBeVisible();
 
-    // Explicit New Card creation (kind: 'card')
-    await page.getByRole('button', { name: 'New Card' }).click();
+    // Explicit New Card creation (kind: 'card') via Search
+    await page.getByRole('banner').getByRole('button', { name: 'Search', exact: true }).click();
+    const palette = page.getByRole('dialog', { name: 'Command palette' });
+    await expect(palette).toBeVisible();
+    await palette.getByRole('combobox').fill('New card');
+    await palette.getByRole('option', { name: /^New card\b/ }).click();
     const canvas = page.getByRole('region', { name: 'Note canvas' });
     await expect(canvas).toBeVisible();
-    await expect(canvas.locator('.badge', { hasText: 'card' }).first()).toBeVisible();
+    await expect(canvas).toHaveAttribute('data-note-kind', 'card');
     await canvas.getByRole('button', { name: 'Back to Board' }).click();
 
     // Explicit New Note creation (kind: 'note')
-    await page.getByRole('button', { name: 'New Note' }).click();
+    await page.getByRole('button', { name: 'New note', exact: true }).click();
     await expect(canvas).toBeVisible();
-    await expect(canvas.locator('.badge', { hasText: 'note' }).first()).toBeVisible();
+    await expect(canvas).toHaveAttribute('data-note-kind', 'note');
 
     // Type a [[link]] in Canvas and open/create target via click
     const editorContent = canvas.locator('.cm-content');
@@ -80,7 +85,9 @@ test.describe('Pebble M1 Web App E2E', () => {
     await wikilink.click();
     await expect(canvas.getByRole('textbox', { name: /E2E Linked Target/ })).toBeVisible();
 
-    // Back to Board -> open Welcome to Pebble -> toggle body checkbox
+    // Back returns to previous note, then Back again returns to Board -> open Welcome to Pebble -> toggle body checkbox
+    await canvas.getByRole('button', { name: 'Back to Board' }).click();
+    await expect(canvas.getByRole('textbox', { name: /E2E Note/ })).toBeVisible();
     await canvas.getByRole('button', { name: 'Back to Board' }).click();
     await page.getByRole('heading', { name: 'Welcome to Pebble' }).click();
     await expect(canvas).toBeVisible();
@@ -131,13 +138,13 @@ test.describe('Pebble M1 Web App E2E', () => {
     const status = page.locator('[role="status"][aria-live="polite"]');
     await expect(status).toContainText('Imported 1 note');
 
-    await page.getByRole('button', { name: 'Check Rollover' }).click();
+    await page.getByRole('button', { name: 'Look for unfinished tasks' }).click();
 
-    const carriedDetails = page.locator('details.card', { hasText: `Carried from ${yesterday}` });
+    const carriedDetails = page.locator(`details.rollover-slip[data-source-date="${yesterday}"]`);
     await expect(carriedDetails).toBeVisible();
     await expect(carriedDetails).toHaveAttribute('open', '');
 
-    // Collapse and re-expand Carried from <date>
+    // Collapse and re-expand rollover slip
     const summary = carriedDetails.locator('summary');
     await summary.click();
     await expect(carriedDetails).not.toHaveAttribute('open', '');
@@ -155,7 +162,7 @@ test.describe('Pebble M1 Web App E2E', () => {
     await page.reload();
 
     await expect(page.getByRole('region', { name: 'Today stream' })).toBeVisible();
-    const persistedDetails = page.locator('details.card', { hasText: `Carried from ${yesterday}` });
+    const persistedDetails = page.locator(`details.rollover-slip[data-source-date="${yesterday}"]`);
     await expect(persistedDetails).toBeVisible();
     await expect(persistedDetails.locator('input[type="checkbox"]').first()).toBeChecked();
 
@@ -344,21 +351,56 @@ test.describe('Pebble M1 Web App E2E', () => {
     const p95 = sorted[p95Index] ?? 0;
     expect(p95).toBeLessThan(16);
 
+    // Navigate to Board and verify virtualization (< 60 DOM cards), filter/pin toggle, and window scroll
+    await page.getByRole('banner').getByRole('button', { name: 'Board', exact: true }).click();
+    const board = page.getByRole('region', { name: 'Board' });
+    await expect(board).toBeVisible();
+    await expect(board.locator('.board-card').first()).toBeVisible();
+
+    const initialCardCount = await board.locator('.board-card').count();
+    expect(initialCardCount).toBeGreaterThan(0);
+    expect(initialCardCount).toBeLessThan(60);
+
+    // Filter toggle
+    const filterGroup = board.getByRole('group', { name: 'Filter by tag' });
+    await filterGroup.getByRole('button', { name: '#perf', exact: true }).click();
+    await expect(filterGroup.getByRole('button', { name: '#perf', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    const filteredCount = await board.locator('.board-card').count();
+    expect(filteredCount).toBeGreaterThan(0);
+    expect(filteredCount).toBeLessThan(60);
+    await filterGroup.getByRole('button', { name: 'All', exact: true }).click();
+
+    // Pin toggle on first card
+    const firstMenuBtn = board.locator('.board-card').first().getByRole('button', { name: /^Actions for / });
+    await firstMenuBtn.click();
+    await page.getByRole('menu').getByRole('menuitem', { name: 'Pin', exact: true }).click();
+    await expect(board.locator('.board-card').first()).toBeVisible();
+
+    // Smooth window scroll through virtualized list
+    await page.evaluate(() => window.scrollTo(0, 2400));
+    await expect.poll(async () => page.evaluate(() => window.scrollY)).toBeGreaterThan(1000);
+    const scrolledCardCount = await board.locator('.board-card').count();
+    expect(scrolledCardCount).toBeGreaterThan(0);
+    expect(scrolledCardCount).toBeLessThan(60);
+
     expect(errors).toEqual([]);
   });
 
-  test('axe-core zero serious/critical violations across Today, Board, and Canvas for all 4 themes x light and dark (24 runs)', async ({
-    page,
-  }) => {
-    // Disable CSS transitions under prefers-reduced-motion so axe samples settled theme colors.
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    const errors = trackPageErrors(page);
-    await page.goto('/');
-    await expect(page.getByRole('region', { name: 'Today stream' })).toBeVisible();
+  for (const theme of THEME_LABELS) {
+    test(`axe-core zero serious/critical violations for ${theme.label} across Today, Board, and Canvas (6 runs)`, async ({
+      page,
+    }) => {
+      // Disable CSS transitions under prefers-reduced-motion so axe samples settled theme colors.
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      const errors = trackPageErrors(page);
+      await page.goto('/');
+      await expect(page.getByRole('region', { name: 'Today stream' })).toBeVisible();
 
-    let axeRunCount = 0;
+      let axeRunCount = 0;
 
-    for (const theme of THEME_LABELS) {
       for (const mode of MODES) {
         await page.getByRole('banner').getByRole('button', { name: 'Settings', exact: true }).click();
         const settings = page.getByRole('dialog', { name: 'Settings' });
@@ -397,34 +439,32 @@ test.describe('Pebble M1 Web App E2E', () => {
         );
         expect(canvasSevere, `${theme.id}/${mode.id} Canvas axe violations`).toEqual([]);
       }
-    }
 
-    expect(axeRunCount).toBe(24);
-    expect(errors).toEqual([]);
-  });
+      expect(axeRunCount).toBe(6);
+      expect(errors).toEqual([]);
+    });
 
-  test('SyncStatusBadge is visible in chrome and Settings Sync & E2EE passes axe-core across all 4 themes x light and dark', async ({
-    page,
-  }) => {
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    const errors = trackPageErrors(page);
-    await page.goto('/');
-    await expect(page.getByRole('region', { name: 'Today stream' })).toBeVisible();
+    test(`SyncStatusBadge is visible in chrome and Settings Sync passes axe-core for ${theme.label} (2 runs)`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      const errors = trackPageErrors(page);
+      await page.goto('/');
+      await expect(page.getByRole('region', { name: 'Today stream' })).toBeVisible();
 
-    const syncBadge = page.getByRole('banner').locator('[data-sync-status]');
-    await expect(syncBadge).toBeVisible();
-    await expect(syncBadge).toHaveAttribute('data-sync-status', 'disabled');
+      const syncBadge = page.getByRole('banner').locator('[data-sync-status]');
+      await expect(syncBadge).toBeVisible();
+      await expect(syncBadge).toHaveAttribute('data-sync-status', 'disabled');
 
-    await syncBadge.click();
-    const settings = page.getByRole('dialog', { name: 'Settings' });
-    await expect(settings).toBeVisible();
-    const syncSection = settings.getByRole('region', { name: 'Sync and E2EE' });
-    await expect(syncSection).toBeVisible();
+      await syncBadge.click();
+      const settings = page.getByRole('dialog', { name: 'Settings' });
+      await expect(settings).toBeVisible();
+      const syncSection = settings.getByRole('region', { name: 'Sync' });
+      await expect(syncSection).toBeVisible();
 
-    let axeRunCount = 0;
-    for (const theme of THEME_LABELS) {
+      let axeRunCount = 0;
+      await settings.getByRole('button', { name: theme.label, exact: true }).click();
       for (const mode of MODES) {
-        await settings.getByRole('button', { name: theme.label, exact: true }).click();
         await settings.getByRole('button', { name: mode.label, exact: true }).click();
         await settings.getByRole('button', { name: 'Edge API', exact: true }).click();
 
@@ -433,11 +473,11 @@ test.describe('Pebble M1 Web App E2E', () => {
         const severe = results.violations.filter(
           (v) => v.impact === 'serious' || v.impact === 'critical',
         );
-        expect(severe, `${theme.id}/${mode.id} Settings Sync & E2EE axe violations`).toEqual([]);
+        expect(severe, `${theme.id}/${mode.id} Settings Sync axe violations`).toEqual([]);
       }
-    }
 
-    expect(axeRunCount).toBe(8);
-    expect(errors).toEqual([]);
-  });
+      expect(axeRunCount).toBe(2);
+      expect(errors).toEqual([]);
+    });
+  }
 });

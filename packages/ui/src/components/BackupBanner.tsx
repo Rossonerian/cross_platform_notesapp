@@ -1,5 +1,4 @@
 import { useUiStore } from '../state/uiStore';
-import { Icon } from './Icon';
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -52,20 +51,16 @@ export function BackupBanner({
   }
 
   return (
-    <aside className="card banner" role="region" aria-label="Backup reminder">
-      <div>
-        <strong>Backup recommended</strong>
-        <p className="view-subtitle">
-          It has been over 7 days since your last backup or sync. Export a .zip archive to keep your
-          notes safe.
-        </p>
-      </div>
-      <div className="view-toolbar">
-        <button type="button" className="btn-primary" onClick={onExportBackup}>
-          <Icon name="export" size={16} />
-          <span>Export Backup</span>
+    <aside className="backup-slip" role="region" aria-label="Backup reminder">
+      <span className="backup-slip-text">
+        It has been over 7 days since your last backup or sync. Export a .zip archive to keep your
+        notes safe.
+      </span>
+      <div className="backup-slip-actions">
+        <button type="button" className="btn btn-sm" onClick={onExportBackup}>
+          Export Backup
         </button>
-        <button type="button" className="btn" onClick={dismissBannerSession}>
+        <button type="button" className="btn btn-sm" onClick={dismissBannerSession}>
           Dismiss
         </button>
       </div>

@@ -16,6 +16,7 @@ import {
   getRollover,
   importVault,
   localDateString,
+  mergeDailyBody,
   newId,
   requestPersistentStorage,
   rollover,
@@ -598,12 +599,8 @@ export class VaultController {
             let incomingBody = getBody(importedDoc);
             if (getDocMeta(importedDoc).kind === 'daily') {
               // Every device has its own note for a date, so importing another device's
-              // backup must add to it, not replace it.
-              if (localBody.includes(incomingBody.trim())) {
-                incomingBody = localBody;
-              } else if (!incomingBody.includes(localBody.trim())) {
-                incomingBody = `${localBody.trimEnd()}\n\n${incomingBody}`;
-              }
+              // backup must add only missing lines, not replace or duplicate existing text.
+              incomingBody = mergeDailyBody(localBody, incomingBody);
             }
             const incomingMeta = getDocMeta(importedDoc);
             const incomingRollover = getRollover(importedDoc);

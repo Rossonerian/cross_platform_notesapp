@@ -1,6 +1,9 @@
 import { bytesToBase64, zipVault } from '@pebble/core';
 import { describe, expect, it, vi } from 'vitest';
-import { createCapacitorPlatformBridge } from '../src/capacitorBridge';
+import {
+  createCapacitorPlatformBridge,
+  type CapacitorAppBackPlugin,
+} from '../src/capacitorBridge';
 import type { PebbleNativePlugin } from '../src/pebbleNative';
 
 function createMockNative(overrides?: Partial<PebbleNativePlugin>): PebbleNativePlugin {
@@ -255,5 +258,67 @@ describe('CapacitorPlatformBridge', () => {
     await Promise.resolve();
 
     expect(removeQuick).toHaveBeenCalledTimes(1);
+  });
+
+  it('registers backButton listener and minimizeApp on android only', async () => {
+    const removeBack = vi.fn(async () => undefined);
+    let backListener: (() => void) | undefined;
+    const app: CapacitorAppBackPlugin = {
+      addListener: vi.fn(async (_eventName, cb) => {
+        backListener = cb;
+        return { remove: removeBack };
+      }),
+      minimizeApp: vi.fn(async () => undefined),
+    };
+    const native = createMockNative();
+
+    const iosBridge = createCapacitorPlatformBridge({ platform: 'ios', native, app });
+    expect(iosBridge.onBackButton).toBeUndefined();
+    expect(iosBridge.leaveApp).toBeUndefined();
+
+    const androidBridge = createCapacitorPlatformBridge({ platform: 'android', native, app });
+    expect(androidBridge.onBackButton).toBeDefined();
+    expect(androidBridge.leaveApp).toBeDefined();
+
+    const handler = vi.fn(() => true);
+    const stop = androidBridge.onBackButton?.(handler);
+    await Promise.resolve();
+
+    expect(app.addListener).toHaveBeenCalledWith('backButton', expect.any(Function));
+    backListener?.();
+    expect(handler).toHaveBeenCalledTimes(1);
+
+    stop?.();
+    expect(removeBack).toHaveBeenCalledTimes(1);
+
+    androidBridge.leaveApp?.();
+    expect(app.minimizeApp).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes android backButton listener if unsubscribed before addListener resolves', async () => {
+    const removeBack = vi.fn(async () => undefined);
+    let resolveListener: ((handle: { remove: () => Promise<void> }) => void) | undefined;
+    const app: CapacitorAppBackPlugin = {
+      addListener: vi.fn(
+        () =>
+          new Promise<{ remove: () => Promise<void> }>((resolve) => {
+            resolveListener = resolve;
+          }),
+      ),
+      minimizeApp: vi.fn(async () => undefined),
+    };
+    const androidBridge = createCapacitorPlatformBridge({
+      platform: 'android',
+      native: createMockNative(),
+      app,
+    });
+
+    const stop = androidBridge.onBackButton?.(vi.fn(() => true));
+    stop?.();
+
+    resolveListener?.({ remove: removeBack });
+    await Promise.resolve();
+
+    expect(removeBack).toHaveBeenCalledTimes(1);
   });
 });

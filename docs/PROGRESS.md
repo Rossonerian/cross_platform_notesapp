@@ -228,3 +228,12 @@ This replaces the earlier notes that the CI jobs had not run.
 - Run `50536181253` on `9c4bdc2`: all six jobs passed: `ci` (typecheck, lint, 180 tests, build, 7 e2e), `desktop-build` on macOS, Windows and Ubuntu 24.04, `mobile-android`, `mobile-ios`.
 - Artifacts: `.app`, `.dmg`, `.msi`, NSIS `.exe`, `.AppImage`, `.deb`, debug APK, iOS simulator app. Installing and running them on Windows, Linux, Android and iOS is still `UNVERIFIED`.
 - Fixed on the way: the mobile jobs need Node 24 (Capacitor CLI 9). The themes and ui tests failed to load below Node 26 because `@material/material-color-utilities` ships extensionless imports; Vitest now inlines it. The clean-clone check above ran on Node 26, so it had not caught this.
+
+## Loose Sheets design (2026-12-21)
+
+- New default theme `loose-sheets` (light and dark). The four earlier themes stay as options.
+- Reworked Today, Board, note view, Search, Quick capture and Settings; one actions menu per note with undo after delete.
+- Fixes: Settings bottom reachable on phones, focus trap and return in dialogs, failed saves reported, drag selection kept, Android Back steps back instead of leaving the app, Quick capture draft kept, re-import no longer duplicates daily text.
+- Dependencies added: `@fontsource-variable/literata` 5.3.1, `@fontsource-variable/commissioner` 5.3.1, `@capacitor/app` 9.0.2.
+- Verified: typecheck, lint, 216 unit tests, 17 Rust tests, 29 browser tests, Android debug build with its unit tests, iOS simulator build.
+- UNVERIFIED: hardware Back and Quick capture on a real Android phone, Mac window light/dark switching, Windows.

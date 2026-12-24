@@ -26,35 +26,35 @@ export function BacklinksDrawer({
           )
           .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
+  if (backlinks.length === 0) {
+    return null;
+  }
+
   return (
-    <details className="card backlinks-drawer">
+    <details className="backlinks-drawer">
       <summary className="backlinks-summary">
-        <span>Backlinks</span>
-        <span className="badge">{backlinks.length}</span>
+        <span>
+          {backlinks.length === 1 ? '1 note links here' : `${backlinks.length} notes link here`}
+        </span>
       </summary>
-      {backlinks.length === 0 ? (
-        <p className="view-subtitle">No incoming [[links]] yet.</p>
-      ) : (
-        <div className="backlinks-list">
-          {backlinks.map((item) => {
-            const label =
-              item.title.trim().length > 0
-                ? item.title
-                : item.dailyDate ?? 'Untitled';
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className="btn backlink-item"
-                onClick={() => onOpenNote(item.id)}
-              >
-                <span>{label}</span>
-                <span className="badge">{item.kind}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
+      <div className="backlinks-list">
+        {backlinks.map((item) => {
+          const label =
+            item.title.trim().length > 0
+              ? item.title
+              : item.dailyDate ?? 'Untitled';
+          return (
+            <button
+              key={item.id}
+              type="button"
+              className="backlink-item"
+              onClick={() => onOpenNote(item.id)}
+            >
+              {label}
+            </button>
+          );
+        })}
+      </div>
     </details>
   );
 }

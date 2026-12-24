@@ -3,7 +3,7 @@ import { THEME_IDS, THEMES, type Mode, type ThemeId } from '@pebble/themes';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useUiStore } from '../state/uiStore';
 import { useVaultIndex } from '../vault/context';
-import { Icon } from './Icon';
+import { useFocusTrap } from './useFocusTrap';
 
 export interface CommandPaletteProps {
   open: boolean;
@@ -50,23 +50,21 @@ export function CommandPalette({
   const [activeIndex, setActiveIndex] = useState(0);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const listboxId = useId();
   const optionPrefix = useId();
 
+  useFocusTrap({
+    open,
+    containerRef,
+    onEscape: onClose,
+    initialFocusRef: inputRef,
+  });
+
   useEffect(() => {
     if (open) {
-      previousFocusRef.current =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setQuery('');
       setActiveIndex(0);
-      requestAnimationFrame(() => {
-        inputRef.current?.focus();
-      });
-    } else if (previousFocusRef.current) {
-      const target = previousFocusRef.current;
-      previousFocusRef.current = null;
-      target.focus();
     }
   }, [open]);
 
@@ -83,44 +81,44 @@ export function CommandPalette({
         run: onJumpToToday,
       },
       {
-        id: 'create:card',
-        label: 'New Card',
-        category: 'Create',
-        keywords: 'create add card note',
-        run: () => onCreateNote('card'),
-      },
-      {
         id: 'create:note',
-        label: 'New Note',
+        label: 'New note',
         category: 'Create',
         keywords: 'create add note document',
         run: () => onCreateNote('note'),
       },
       {
+        id: 'create:card',
+        label: 'New card',
+        category: 'Create',
+        keywords: 'create add card note',
+        run: () => onCreateNote('card'),
+      },
+      {
         id: 'vault:export',
         label: 'Export Backup (.zip)',
-        category: 'Vault',
+        category: 'Backup',
         keywords: 'export backup zip download',
         run: onExportBackup,
       },
       {
         id: 'vault:import-files',
         label: 'Import Files (.md / .zip)',
-        category: 'Vault',
+        category: 'Backup',
         keywords: 'import markdown zip obsidian files',
         run: onImportFiles,
       },
       {
         id: 'vault:import-folder',
         label: 'Import Folder',
-        category: 'Vault',
+        category: 'Backup',
         keywords: 'import folder directory obsidian vault',
         run: onImportFolder,
       },
       {
         id: 'vault:clear-demo',
         label: 'Clear Demo Notes',
-        category: 'Vault',
+        category: 'Backup',
         keywords: 'clear remove seed demo notes',
         run: onClearDemoNotes,
       },
@@ -248,27 +246,22 @@ export function CommandPalette({
       }}
     >
       <div
+        ref={containerRef}
         className="palette"
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') {
-            e.preventDefault();
-            onClose();
-          }
-        }}
+        tabIndex={-1}
       >
         <div className="view-header">
-          <h2 className="board-card-title">Command Palette</h2>
+          <h2 className="board-card-title">Search</h2>
           <button
             type="button"
             className="btn btn-sm"
             aria-label="Close command palette"
             onClick={onClose}
           >
-            <Icon name="close" size={16} />
-            <span>Close</span>
+            Close
           </button>
         </div>
 
@@ -282,7 +275,7 @@ export function CommandPalette({
           aria-controls={listboxId}
           aria-activedescendant={activeOptionId}
           aria-autocomplete="list"
-          placeholder="Type a command, note title, or #tag..."
+          placeholder="Search notes and commands"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
@@ -320,11 +313,31 @@ export function CommandPalette({
                   role="option"
                   aria-selected={selected}
                   className="palette-item"
+                  style={{
+                    borderBottom: '1px solid var(--border-subtle)',
+                  }}
                   onMouseEnter={() => setActiveIndex(idx)}
                   onClick={() => executeAction(action)}
                 >
-                  <span>{action.label}</span>
-                  <span className="badge">{action.category}</span>
+                  <span
+                    style={{
+                      minWidth: 0,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {action.label}
+                  </span>
+                  <span
+                    style={{
+                      flexShrink: 0,
+                      fontSize: '0.8125rem',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    {action.category}
+                  </span>
                 </li>
               );
             })

@@ -1,10 +1,54 @@
 import { validateEdgeUrl, type DocStore, type EdgeDeviceInfo } from '@pebble/core';
 import { THEME_IDS, THEMES, type Mode, type ThemeId } from '@pebble/themes';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { Platform, PlatformBridge } from '../platform/bridge';
 import { useUiStore } from '../state/uiStore';
 import type { SyncConfig } from '../vault/controller';
 import { Icon } from './Icon';
+import { useFocusTrap } from './useFocusTrap';
+
+const SECTION_STYLE: CSSProperties = {
+  paddingTop: 'calc(var(--space-unit) * 3)',
+  borderTop: '1px solid var(--border-subtle)',
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 'calc(var(--space-unit) * 2.5)',
+};
+
+const SECTION_HEADING_STYLE: CSSProperties = {
+  margin: 0,
+  fontFamily: 'var(--font-display)',
+  fontSize: '1.125rem',
+  fontWeight: 700,
+  lineHeight: 1.3,
+  color: 'var(--text-primary)',
+};
+
+const FIELD_STYLE: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'flex-start',
+  gap: '4px',
+  width: '100%',
+  maxWidth: '320px',
+};
+
+const FIELD_LABEL_STYLE: CSSProperties = {
+  fontSize: '0.8125rem',
+  color: 'var(--text-secondary)',
+};
+
+const INPUT_STYLE: CSSProperties = {
+  backgroundColor: 'var(--surface-card)',
+  color: 'var(--text-primary)',
+  border: '1px solid var(--border-strong)',
+  padding: 'calc(var(--space-unit) * 1.5) calc(var(--space-unit) * 2)',
+  fontFamily: 'var(--font-ui)',
+  fontSize: '0.875rem',
+  width: '100%',
+  minWidth: 0,
+  maxWidth: '320px',
+};
 
 export interface SettingsModalProps {
   open: boolean;
@@ -72,28 +116,28 @@ function localStorageNotice(platform: Platform | undefined): string {
   switch (platform) {
     case 'ios':
     case 'android':
-      return "Notes are stored locally in this device's SQLite database. Uninstalling the app removes local notes unless you export a .zip backup.";
+      return 'Uninstalling the app deletes them unless you have a backup.';
     case 'macos':
     case 'windows':
     case 'linux':
-      return 'Notes are stored locally on this device. Removing app data deletes local notes unless you export a .zip backup.';
+      return 'Removing app data deletes them unless you have a backup.';
     default:
-      return "Notes are stored locally in this browser's IndexedDB. Clearing browser site data removes local notes unless you export a .zip backup.";
+      return 'Clearing browser data deletes them unless you have a backup.';
   }
 }
 
 function securityNotice(platform: Platform | undefined): string {
   switch (platform) {
     case 'ios':
-      return 'Security notice: On iOS, credentials in secureStore are stored in the iOS Keychain.';
+      return 'Your sync credentials are stored in the iOS Keychain.';
     case 'android':
-      return 'Security notice: On Android, credentials in secureStore are stored in the Android Keystore.';
+      return 'Your sync credentials are stored in the Android Keystore.';
     case 'macos':
     case 'windows':
     case 'linux':
-      return 'Security notice: On this desktop platform, credentials in secureStore are stored in the OS keychain.';
+      return 'Your sync credentials are stored in your system keychain.';
     default:
-      return 'Security notice: On the web platform, credentials in secureStore are backed by browser IndexedDB rather than a hardware keychain.';
+      return 'Your sync credentials are stored in this browser rather than a hardware keychain.';
   }
 }
 
@@ -171,8 +215,15 @@ export function SettingsModal({
   const [shortcutMessage, setShortcutMessage] = useState<string | null>(null);
 
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const syncSectionRef = useRef<HTMLElement | null>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  useFocusTrap({
+    open,
+    containerRef,
+    onEscape: onClose,
+    initialFocusRef: closeBtnRef,
+  });
 
   useEffect(() => {
     if (syncConfig) {
@@ -187,20 +238,13 @@ export function SettingsModal({
   }, [syncConfig]);
 
   useEffect(() => {
-    if (open) {
-      previousFocusRef.current =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      requestAnimationFrame(() => {
-        if (focusSyncSection && syncSectionRef.current) {
-          syncSectionRef.current.scrollIntoView?.({ block: 'start' });
-        }
-        closeBtnRef.current?.focus();
+    if (open && focusSyncSection) {
+      const rafId = requestAnimationFrame(() => {
+        syncSectionRef.current?.scrollIntoView?.({ block: 'start' });
       });
-    } else if (previousFocusRef.current) {
-      const target = previousFocusRef.current;
-      previousFocusRef.current = null;
-      target.focus();
+      return () => cancelAnimationFrame(rafId);
     }
+    return undefined;
   }, [open, focusSyncSection]);
 
   useEffect(() => {
@@ -264,15 +308,16 @@ export function SettingsModal({
       }}
     >
       <div
+        ref={containerRef}
         className="palette"
         role="dialog"
         aria-modal="true"
         aria-label="Settings"
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') {
-            e.preventDefault();
-            onClose();
-          }
+        tabIndex={-1}
+        style={{
+          width: 'min(680px, 100%)',
+          maxHeight: '100%',
+          overflowY: 'auto',
         }}
       >
         <div className="view-header">
@@ -284,14 +329,13 @@ export function SettingsModal({
             aria-label="Close settings"
             onClick={onClose}
           >
-            <Icon name="close" size={16} />
-            <span>Close</span>
+            Close
           </button>
         </div>
 
-        <section className="card" aria-label="Theme settings">
+        <section aria-label="Theme settings" style={SECTION_STYLE}>
           <div className="view-header">
-            <h3 className="board-card-title">Theme</h3>
+            <h3 style={SECTION_HEADING_STYLE}>Appearance</h3>
             <span className="badge">{THEMES[themeId].label}</span>
           </div>
 
@@ -300,7 +344,7 @@ export function SettingsModal({
               <button
                 key={id}
                 type="button"
-                className={themeId === id ? 'btn-primary' : 'btn'}
+                className="settings-choice-btn"
                 aria-pressed={themeId === id}
                 onClick={() => onSelectTheme(id)}
               >
@@ -312,7 +356,7 @@ export function SettingsModal({
           <div className="view-toolbar" role="group" aria-label="Color mode">
             <button
               type="button"
-              className={mode === 'light' ? 'btn-primary' : 'btn'}
+              className="settings-choice-btn"
               aria-pressed={mode === 'light'}
               onClick={() => onSelectMode('light')}
             >
@@ -320,7 +364,7 @@ export function SettingsModal({
             </button>
             <button
               type="button"
-              className={mode === 'dark' ? 'btn-primary' : 'btn'}
+              className="settings-choice-btn"
               aria-pressed={mode === 'dark'}
               onClick={() => onSelectMode('dark')}
             >
@@ -343,20 +387,32 @@ export function SettingsModal({
                 <button
                   key={preset.hex}
                   type="button"
-                  className="btn btn-sm"
+                  className="settings-choice-btn"
                   aria-pressed={seedColor.toLowerCase() === preset.hex.toLowerCase()}
                   onClick={() => onSelectSeedColor(preset.hex)}
                 >
-                  {preset.label}
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      display: 'inline-block',
+                      width: '12px',
+                      height: '12px',
+                      borderRadius: '50%',
+                      backgroundColor: preset.hex,
+                      border: '1px solid var(--border-strong)',
+                      flexShrink: 0,
+                    }}
+                  />
+                  <span>{preset.label}</span>
                 </button>
               ))}
             </div>
           )}
         </section>
 
-        <section className="card" aria-label="Vault backup and import">
+        <section aria-label="Vault backup and import" style={SECTION_STYLE}>
           <div className="view-header">
-            <h3 className="board-card-title">Backup &amp; Import</h3>
+            <h3 style={SECTION_HEADING_STYLE}>Backup</h3>
             {lastBackupAt !== null && (
               <span className="badge">{`Last backup: ${lastBackupAt.slice(0, 10)}`}</span>
             )}
@@ -381,15 +437,17 @@ export function SettingsModal({
             </button>
           </div>
 
-          <p className="view-subtitle">{localStorageNotice(bridge?.platform)}</p>
+          <p className="view-subtitle">
+            Your notes stay on this device. {localStorageNotice(bridge?.platform)}
+          </p>
         </section>
 
         {bridge !== undefined &&
           bridge.platform !== 'web' &&
           (bridge.capabilities.globalShortcut || isWayland) && (
-            <section className="card" aria-label="Desktop quick capture">
+            <section aria-label="Desktop quick capture" style={SECTION_STYLE}>
               <div className="view-header">
-                <h3 className="board-card-title">Quick Capture Shortcut</h3>
+                <h3 style={SECTION_HEADING_STYLE}>Quick capture</h3>
                 {shortcutDefault.length > 0 && (
                   <span className="badge">{`Default: ${shortcutDefault}`}</span>
                 )}
@@ -414,7 +472,7 @@ export function SettingsModal({
                     />
                     <button
                       type="button"
-                      className="btn-primary"
+                      className="btn"
                       disabled={shortcutInput.trim().length === 0}
                       onClick={() => {
                         const accel = shortcutInput.trim();
@@ -477,18 +535,18 @@ export function SettingsModal({
 
         <section
           ref={syncSectionRef}
-          className="card"
-          aria-label="Sync and E2EE"
+          aria-label="Sync"
+          style={SECTION_STYLE}
         >
           <div className="view-header">
-            <h3 className="board-card-title">Sync &amp; E2EE</h3>
+            <h3 style={SECTION_HEADING_STYLE}>Sync</h3>
             <div className="view-toolbar">
-              <span className="badge">{syncStatus}</span>
+              <span className="badge">{syncStatus === 'disabled' ? 'Off' : syncStatus}</span>
               {lastSyncAt !== null && (
                 <span className="badge">{`Last sync: ${lastSyncAt.slice(0, 10)}`}</span>
               )}
               {e2eeEnabled && (
-                <span className="badge">{e2eeUnlocked ? 'E2EE unlocked' : 'E2EE locked'}</span>
+                <span className="badge">{e2eeUnlocked ? 'Encryption unlocked' : 'Encryption locked'}</span>
               )}
             </div>
           </div>
@@ -496,7 +554,7 @@ export function SettingsModal({
           <div className="view-toolbar" role="group" aria-label="Sync provider">
             <button
               type="button"
-              className={providerTab === 'local' ? 'btn-primary' : 'btn'}
+              className="settings-choice-btn"
               aria-pressed={providerTab === 'local'}
               onClick={() => setProviderTab('local')}
             >
@@ -504,7 +562,7 @@ export function SettingsModal({
             </button>
             <button
               type="button"
-              className={providerTab === 'edge' ? 'btn-primary' : 'btn'}
+              className="settings-choice-btn"
               aria-pressed={providerTab === 'edge'}
               onClick={() => setProviderTab('edge')}
             >
@@ -512,7 +570,7 @@ export function SettingsModal({
             </button>
             <button
               type="button"
-              className={providerTab === 'supabase' ? 'btn-primary' : 'btn'}
+              className="settings-choice-btn"
               aria-pressed={providerTab === 'supabase'}
               onClick={() => setProviderTab('supabase')}
             >
@@ -536,6 +594,7 @@ export function SettingsModal({
                     type="url"
                     aria-label="Edge server URL"
                     placeholder="https://sync.example.com"
+                    style={INPUT_STYLE}
                     value={edgeUrl}
                     onChange={(e) => setEdgeUrl(e.target.value)}
                   />
@@ -545,6 +604,7 @@ export function SettingsModal({
                   <input
                     type="text"
                     aria-label="Device name"
+                    style={INPUT_STYLE}
                     value={deviceName}
                     onChange={(e) => setDeviceName(e.target.value)}
                   />
@@ -559,13 +619,14 @@ export function SettingsModal({
                       <input
                         type="password"
                         aria-label="Bootstrap secret"
+                        style={INPUT_STYLE}
                         value={bootstrapSecret}
                         onChange={(e) => setBootstrapSecret(e.target.value)}
                       />
                     </label>
                     <button
                       type="button"
-                      className="btn-primary"
+                      className="btn"
                       disabled={busy}
                       onClick={() =>
                         void runSyncAction(async () => {
@@ -586,6 +647,7 @@ export function SettingsModal({
                       <input
                         type="text"
                         aria-label="Pairing code"
+                        style={INPUT_STYLE}
                         value={pairCodeInput}
                         onChange={(e) => setPairCodeInput(e.target.value)}
                       />
@@ -616,7 +678,7 @@ export function SettingsModal({
                   <div className="view-toolbar">
                     <button
                       type="button"
-                      className="btn-primary"
+                      className="btn"
                       disabled={busy}
                       onClick={() =>
                         void runSyncAction(async () => {
@@ -703,6 +765,7 @@ export function SettingsModal({
                     type="url"
                     aria-label="Supabase URL"
                     placeholder="https://project.supabase.co"
+                    style={INPUT_STYLE}
                     value={supaUrl}
                     onChange={(e) => setSupaUrl(e.target.value)}
                   />
@@ -712,6 +775,7 @@ export function SettingsModal({
                   <input
                     type="password"
                     aria-label="Supabase anon key"
+                    style={INPUT_STYLE}
                     value={supaAnonKey}
                     onChange={(e) => setSupaAnonKey(e.target.value)}
                   />
@@ -725,6 +789,7 @@ export function SettingsModal({
                     <input
                       type="email"
                       aria-label="Supabase email"
+                      style={INPUT_STYLE}
                       value={supaEmail}
                       onChange={(e) => setSupaEmail(e.target.value)}
                     />
@@ -748,13 +813,14 @@ export function SettingsModal({
                     <input
                       type="text"
                       aria-label="Supabase OTP code"
+                      style={INPUT_STYLE}
                       value={supaOtp}
                       onChange={(e) => setSupaOtp(e.target.value)}
                     />
                   </label>
                   <button
                     type="button"
-                    className="btn-primary"
+                    className="btn"
                     disabled={busy}
                     onClick={() =>
                       void runSyncAction(async () => {
@@ -768,7 +834,7 @@ export function SettingsModal({
                         setSupaOtp('');
                         setSyncMessage(
                           res.e2eeEnabled
-                            ? 'Signed in! Unlock E2EE below to decrypt your vault.'
+                            ? 'Signed in! Unlock encryption below to decrypt your notes.'
                             : 'Signed in and synced.',
                         );
                       })
@@ -781,7 +847,7 @@ export function SettingsModal({
                 <div className="view-toolbar">
                   <button
                     type="button"
-                    className="btn-primary"
+                    className="btn"
                     disabled={busy}
                     onClick={() =>
                       void runSyncAction(async () => {
@@ -819,105 +885,114 @@ export function SettingsModal({
           )}
 
           <div className="rollover-section">
-            <h4 className="board-card-title">End-to-End Encryption (E2EE)</h4>
+            <h4 className="board-card-title">Encryption</h4>
             {!e2eeEnabled ? (
-              <div className="view-toolbar">
-                <label className="chip">
-                  <span>Passphrase</span>
+              <div className="rollover-section">
+                <label style={FIELD_STYLE}>
+                  <span style={FIELD_LABEL_STYLE}>Passphrase</span>
                   <input
                     type="password"
                     aria-label="New E2EE passphrase"
+                    style={INPUT_STYLE}
                     value={e2eePassphrase}
                     onChange={(e) => setE2eePassphrase(e.target.value)}
                   />
                 </label>
-                <button
-                  type="button"
-                  className="btn-primary"
-                  disabled={busy || e2eePassphrase.length === 0}
-                  onClick={() =>
-                    void runSyncAction(async () => {
-                      const json = await onEnableE2ee(e2eePassphrase);
-                      setE2eePassphrase('');
-                      setGeneratedRecovery(json);
-                      downloadRecoveryJson(json);
-                      setSyncMessage('E2EE enabled. Save your recovery file somewhere safe.');
-                    })
-                  }
-                >
-                  Enable E2EE
-                </button>
+                <div>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={busy || e2eePassphrase.length === 0}
+                    onClick={() =>
+                      void runSyncAction(async () => {
+                        const json = await onEnableE2ee(e2eePassphrase);
+                        setE2eePassphrase('');
+                        setGeneratedRecovery(json);
+                        downloadRecoveryJson(json);
+                        setSyncMessage('Encryption turned on. Save your recovery file somewhere safe.');
+                      })
+                    }
+                  >
+                    Turn on encryption
+                  </button>
+                </div>
               </div>
             ) : !e2eeUnlocked ? (
               <div className="rollover-section">
-                <div className="view-toolbar">
-                  <label className="chip">
-                    <span>Passphrase</span>
+                <div className="rollover-section">
+                  <label style={FIELD_STYLE}>
+                    <span style={FIELD_LABEL_STYLE}>Passphrase</span>
                     <input
                       type="password"
                       aria-label="Unlock E2EE passphrase"
+                      style={INPUT_STYLE}
                       value={unlockPassphrase}
                       onChange={(e) => setUnlockPassphrase(e.target.value)}
                     />
                   </label>
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    disabled={busy || unlockPassphrase.length === 0}
-                    onClick={() =>
-                      void runSyncAction(async () => {
-                        await onUnlockE2ee(unlockPassphrase);
-                        setUnlockPassphrase('');
-                        setSyncMessage('Vault unlocked and synced.');
-                      })
-                    }
-                  >
-                    Unlock with passphrase
-                  </button>
+                  <div>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={busy || unlockPassphrase.length === 0}
+                      onClick={() =>
+                        void runSyncAction(async () => {
+                          await onUnlockE2ee(unlockPassphrase);
+                          setUnlockPassphrase('');
+                          setSyncMessage('Notes unlocked and synced.');
+                        })
+                      }
+                    >
+                      Unlock with passphrase
+                    </button>
+                  </div>
                 </div>
 
-                <div className="view-toolbar">
-                  <label className="chip">
-                    <span>Recovery JSON</span>
+                <div className="rollover-section">
+                  <label style={FIELD_STYLE}>
+                    <span style={FIELD_LABEL_STYLE}>Recovery JSON</span>
                     <input
                       type="text"
                       aria-label="Recovery file JSON"
+                      style={INPUT_STYLE}
                       value={recoveryJson}
                       onChange={(e) => setRecoveryJson(e.target.value)}
                     />
                   </label>
-                  <label className="chip">
-                    <span>Recovery file</span>
-                    <input
-                      type="file"
-                      accept="application/json,.json"
-                      aria-label="Upload recovery file"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (!file) return;
-                        void file.text().then((text) => setRecoveryJson(text));
-                      }}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={busy || recoveryJson.trim().length === 0}
-                    onClick={() =>
-                      void runSyncAction(async () => {
-                        await onUnlockE2eeWithRecoveryFile(recoveryJson);
-                        setRecoveryJson('');
-                        setSyncMessage('Vault unlocked with recovery file and synced.');
-                      })
-                    }
-                  >
-                    Unlock with recovery file
-                  </button>
+                  <div className="view-toolbar">
+                    <label style={FIELD_STYLE}>
+                      <span style={FIELD_LABEL_STYLE}>Recovery file</span>
+                      <input
+                        type="file"
+                        accept="application/json,.json"
+                        aria-label="Upload recovery file"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          void file.text().then((text) => setRecoveryJson(text));
+                        }}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={busy || recoveryJson.trim().length === 0}
+                      onClick={() =>
+                        void runSyncAction(async () => {
+                          await onUnlockE2eeWithRecoveryFile(recoveryJson);
+                          setRecoveryJson('');
+                          setSyncMessage('Notes unlocked with recovery file and synced.');
+                        })
+                      }
+                    >
+                      Unlock with recovery file
+                    </button>
+                  </div>
                 </div>
               </div>
             ) : (
               <div className="view-toolbar">
-                <span className="badge">E2EE active and unlocked</span>
+                <span className="badge">Encryption active and unlocked</span>
                 {generatedRecovery !== null && (
                   <button
                     type="button"
@@ -944,9 +1019,17 @@ export function SettingsModal({
 
           <p className="view-subtitle">
             {securityNotice(bridge?.platform)}{' '}
-            When E2EE is enabled, note bodies are encrypted, but metadata (id, kind, daily_date, timestamps) remains visible
-            to the sync server. Store your recovery file offline: anyone with the recovery file has
-            passwordless decryption access to your vault.
+            When encryption is on, your note text is encrypted before leaving this device, while
+            note IDs, types, dates, and update times stay visible to the sync server. Keep your
+            recovery file offline: anyone who has it can decrypt your notes without the passphrase.
+          </p>
+        </section>
+
+        <section aria-label="About" style={SECTION_STYLE}>
+          <h3 style={SECTION_HEADING_STYLE}>About</h3>
+          <p className="view-subtitle">
+            Pebble is a private, local-first notebook. Notes are stored as plain Markdown with YAML
+            frontmatter.
           </p>
         </section>
       </div>

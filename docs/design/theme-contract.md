@@ -7,7 +7,7 @@ Tokens are TypeScript data first, CSS second, so contrast can be unit-tested wit
 
 ```ts
 // contract.ts
-export type ThemeId = 'liquid-glass' | 'material-you' | 'pixel-art' | 'vector-art';
+export type ThemeId = 'loose-sheets' | 'liquid-glass' | 'material-you' | 'pixel-art' | 'vector-art';
 export type Mode = 'light' | 'dark';
 export interface ThemeTokens {            // every value is a CSS value string
   // 1. Surface & material
@@ -69,6 +69,7 @@ For every theme × mode, and Material You with seeds `#6750A4 #006A6A #B3261E #F
 ## Theme direction (from §7 — make them genuinely distinct)
 | id | Surface | Type | Radius | Motion |
 |---|---|---|---|---|
+| loose-sheets | matte table `#E3E6EA/#0D0F12`, crisp paper sheets `#FFFFFF/#1B1F26`, `1px` hairlines, no shadows/blur/pills (Memo D1 default; reuses `iconSet: 'ink'`) | display & body: `"Literata Variable"`; UI: `"Commissioner Variable"` | 0 / 0 / 0 / 0 | opacity-only 140ms `ease` |
 | liquid-glass | translucent `surface-card` (rgba), blur 20px saturate 180%, 1px specular top edge via `::before` gradient, soft ambient shadow; Linux blur cut to 8px via `[data-platform="linux"]` | `-apple-system, "Inter Variable", system-ui` | 10 / 18 / 24 / 999 (concentric) | `cubic-bezier(0.32, 0.72, 0, 1)` spring-ish, 180/280/420ms |
 | material-you | tonal surfaces from the seed, NO shadows (`elevation-*: none`), tone-shifted containers | `"Plus Jakarta Sans Variable"` | 12 / 20 / 28 / 999 (squircle-ish) | M3 emphasized `cubic-bezier(0.2, 0, 0, 1)`, 150/300/500ms |
 | pixel-art | stepped borders (box-shadow pixel steps), hard `4px 4px 0` shadow, dithered canvas via `pattern-overlay` (SVG data URI checker), warm handheld palette | display/badges: `"Silkscreen"`; UI: `"Space Mono"`/mono; body: `"JetBrains Mono Variable"` (readable mono) | 0 / 0 / 0 / 0 | no blur; `steps(3)` easing, 120/200/300ms |

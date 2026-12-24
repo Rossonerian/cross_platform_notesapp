@@ -1,3 +1,4 @@
+import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import {
   base64ToBytes,
@@ -11,9 +12,18 @@ import { PebbleNative, type PebbleNativePlugin } from './pebbleNative';
 
 export type MobilePlatform = Extract<Platform, 'ios' | 'android'>;
 
+export interface CapacitorAppBackPlugin {
+  addListener(
+    eventName: 'backButton',
+    listenerFunc: () => void,
+  ): Promise<PluginListenerHandle>;
+  minimizeApp(): Promise<void>;
+}
+
 export interface CapacitorBridgeDeps {
   platform?: MobilePlatform;
   native?: PebbleNativePlugin;
+  app?: CapacitorAppBackPlugin;
 }
 
 const SECURE_KEY_RE = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -81,6 +91,7 @@ function subscribeNativeEvent(
 export function createCapacitorPlatformBridge(deps?: CapacitorBridgeDeps): PlatformBridge {
   const platform = deps?.platform ?? detectMobilePlatform();
   const native = deps?.native ?? PebbleNative;
+  const app = deps?.app ?? CapacitorApp;
 
   return {
     platform,
@@ -220,5 +231,21 @@ export function createCapacitorPlatformBridge(deps?: CapacitorBridgeDeps): Platf
       const { text } = await native.takePendingQuickCapture();
       return text;
     },
+    ...(platform === 'android'
+      ? {
+          onBackButton(handler: () => boolean) {
+            return subscribeNativeEvent(() =>
+              app.addListener('backButton', () => {
+                handler();
+              }),
+            );
+          },
+          leaveApp() {
+            void app.minimizeApp().catch(() => {
+              // Ignore minimize errors
+            });
+          },
+        }
+      : {}),
   };
 }

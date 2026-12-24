@@ -17,7 +17,10 @@ export interface PlatformBridge {
   readonly platform: Platform;
   readonly capabilities: PlatformCapabilities;
   getSystemAccentSeed(): Promise<string | null>;
-  setWindowMaterial(m: PlatformCapabilities['windowMaterial']): Promise<void>;
+  setWindowMaterial(
+    m: PlatformCapabilities['windowMaterial'],
+    mode?: 'light' | 'dark',
+  ): Promise<void>;
   saveExport(files: VaultFile[], suggestedName: string): Promise<boolean>;
   pickImport(opts?: { directory?: boolean }): Promise<VaultFile[] | null>;
   secureStore: {
@@ -39,4 +42,6 @@ export interface PlatformBridge {
   takePendingQuickCapture?(): Promise<string | null>;
   getGlobalShortcut?(): Promise<{ current: string; defaultShortcut: string; wayland: boolean }>;
   setGlobalShortcut?(accel: string): Promise<void>;
+  onBackButton?(handler: () => boolean): () => void;
+  leaveApp?(): void;
 }

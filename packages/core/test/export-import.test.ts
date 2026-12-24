@@ -12,7 +12,7 @@ import {
 } from '../src/crdt';
 import { exportVault, zipVault } from '../src/export';
 import { dailyNoteId } from '../src/ids';
-import { importVault, unzipVault } from '../src/import';
+import { importVault, mergeDailyBody, unzipVault } from '../src/import';
 import type { VaultFile } from '../src/types';
 
 const VAULT_ID = '11111111-1111-4111-8111-111111111111';
@@ -417,5 +417,53 @@ describe('unzipVault', () => {
     );
 
     expect(unzipVault(zip)).toEqual([{ path: 'notes/small.md', content: 'hi' }]);
+  });
+});
+
+describe('mergeDailyBody', () => {
+  it('returns local body unchanged when identical', () => {
+    const body = 'Morning notes\n- [ ] Call Alex\nEvening wrap-up';
+    expect(mergeDailyBody(body, body)).toBe(body);
+  });
+
+  it('returns local body unchanged when local extends incoming', () => {
+    const local = 'Morning notes\n- [ ] Call Alex\nAdded later';
+    const incoming = 'Morning notes\n- [ ] Call Alex';
+    expect(mergeDailyBody(local, incoming)).toBe(local);
+  });
+
+  it('appends only missing lines when incoming extends local', () => {
+    const local = 'Morning notes';
+    const incoming = 'Morning notes\n- [ ] Call Alex\nEvening wrap-up';
+    expect(mergeDailyBody(local, incoming)).toBe(
+      'Morning notes\n\n- [ ] Call Alex\nEvening wrap-up',
+    );
+  });
+
+  it('appends an edited line from backup once without duplicating unchanged lines', () => {
+    const local = 'Morning notes\nMeet Sam at 3pm\nEvening wrap-up';
+    const incoming = 'Morning notes\nMeet Sam at 2pm\nEvening wrap-up';
+    expect(mergeDailyBody(local, incoming)).toBe(
+      'Morning notes\nMeet Sam at 3pm\nEvening wrap-up\n\nMeet Sam at 2pm',
+    );
+  });
+
+  it('compares trimmed lines as a multiset for repeated identical lines', () => {
+    expect(mergeDailyBody('todo\ntodo', 'todo\ntodo\ntodo')).toBe('todo\ntodo\n\ntodo');
+    expect(mergeDailyBody('todo\ntodo', 'todo')).toBe('todo\ntodo');
+    expect(mergeDailyBody('  todo  ', 'todo\ntodo')).toBe('  todo  \n\ntodo');
+  });
+
+  it('treats checked and unchecked tasks as the same task and keeps local state', () => {
+    expect(mergeDailyBody('- [x] Buy milk', '- [ ] Buy milk')).toBe('- [x] Buy milk');
+    expect(mergeDailyBody('- [ ] Buy milk', '- [x] Buy milk')).toBe('- [ ] Buy milk');
+    expect(mergeDailyBody('  - [X] Buy milk', '- [ ] Buy milk')).toBe('  - [X] Buy milk');
+  });
+
+  it('skips blank-only leftovers and makes a second merge a no-op', () => {
+    expect(mergeDailyBody('Line 1', 'Line 1\n\n   \n')).toBe('Line 1');
+    const first = mergeDailyBody('Line 1\nEdited', 'Line 1\nOriginal\n\nExtra');
+    expect(first).toBe('Line 1\nEdited\n\nOriginal\n\nExtra');
+    expect(mergeDailyBody(first, 'Line 1\nOriginal\n\nExtra')).toBe(first);
   });
 });

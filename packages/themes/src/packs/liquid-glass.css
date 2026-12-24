@@ -6,7 +6,6 @@
 [data-theme="liquid-glass"] {
   background-color: var(--surface-canvas);
   background-image: var(--pattern-overlay);
-  background-attachment: fixed;
   color: var(--text-primary);
   font-family: var(--font-ui);
 }
@@ -22,7 +21,6 @@
 }
 
 [data-theme="liquid-glass"] .app-chrome {
-  position: relative;
   background-color: var(--surface-card);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-pill);
@@ -66,7 +64,6 @@
 
 [data-theme="liquid-glass"] .card {
   position: relative;
-  overflow: hidden;
   background-color: var(--surface-card);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
@@ -92,8 +89,6 @@
   color: var(--text-primary);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-pill);
-  backdrop-filter: blur(12px) saturate(var(--material-saturate));
-  -webkit-backdrop-filter: blur(12px) saturate(var(--material-saturate));
   transition:
     transform var(--dur-fast) var(--ease-standard),
     background-color var(--dur-fast) var(--ease-standard),
@@ -135,8 +130,6 @@
   color: var(--tag-fg);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-pill);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
 }
 
 [data-theme="liquid-glass"] .badge {
@@ -148,7 +141,8 @@
 
 [data-theme="liquid-glass"] .palette {
   position: relative;
-  overflow: hidden;
+  overflow-y: auto;
+  overflow-x: hidden;
   background-color: var(--surface-overlay);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);

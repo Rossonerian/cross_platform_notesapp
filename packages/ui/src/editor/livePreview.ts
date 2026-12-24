@@ -18,9 +18,14 @@ export interface LivePreviewOptions {
   onClickTag?: (tag: string) => void;
 }
 
-const HEADING_RE = /^(#{1,6})\s+(.*)$/;
+const HEADING_RE = /^(#{1,6})(\s+)(.*)$/;
 const CALLOUT_RE = /^\s*>\s*\[!(note|tip|warning|important)\]/i;
-const CHECKBOX_RE = /^(\s*[-*+]\s+)\[( |x|X)\](?=\s|$)/;
+const CHECKBOX_RE = /^(\s*)([-*+]\s+)\[( |x|X)\](?=\s|$)/;
+const LIST_BULLET_RE = /^(\s*)([-*+])(\s+)/;
+const INLINE_CODE_RE = /`([^`\n]+)`/g;
+const STRIKE_RE = /~~([^\n~]+?)~~/g;
+const BOLD_RE = /\*\*([^\n*]+?)\*\*/g;
+const ITALIC_RE = /(?<!\*)\*([^\n*]+?)\*(?!\*)/g;
 const INLINE_MATH_RE = /(?<!\\)\$([^$\n]+?)(?<!\\)\$/g;
 const TAG_RE = /(^|[\s(])#([\p{L}\p{N}_-]+(?:\/[\p{L}\p{N}_-]+)*)/gu;
 const WIKILINK_RE = /\[\[([^\]|#\n]+)(?:[|#][^\]\n]*)?\]\]/g;
@@ -47,7 +52,7 @@ const livePreviewTheme = EditorView.theme({
     lineHeight: '1.35',
   },
   '.cm-pebble-h1': { fontSize: '1.65em' },
-  '.cm-pebble-h2': { fontSize: '1.4em' },
+  '.cm-pebble-h2': { fontSize: '23px', fontWeight: '600' },
   '.cm-pebble-h3': { fontSize: '1.22em' },
   '.cm-pebble-h4': { fontSize: '1.1em' },
   '.cm-pebble-h5': { fontSize: '1.02em' },
@@ -55,6 +60,21 @@ const livePreviewTheme = EditorView.theme({
   '.cm-pebble-heading-mark': {
     color: 'var(--editor-muted)',
     fontWeight: '400',
+  },
+  '.cm-pebble-mark-muted': {
+    color: 'var(--editor-muted)',
+  },
+  '.cm-pebble-list-bullet': {
+    color: 'var(--editor-muted)',
+  },
+  '.cm-pebble-bold': {
+    fontWeight: '700',
+  },
+  '.cm-pebble-italic': {
+    fontStyle: 'italic',
+  },
+  '.cm-pebble-strike': {
+    textDecoration: 'line-through',
   },
   '.cm-pebble-callout': {
     borderLeft: '3px solid var(--accent)',
@@ -65,18 +85,12 @@ const livePreviewTheme = EditorView.theme({
   '.cm-pebble-callout-tip': { borderLeftColor: 'var(--success)' },
   '.cm-pebble-callout-warning': { borderLeftColor: 'var(--warning)' },
   '.cm-pebble-callout-important': { borderLeftColor: 'var(--danger)' },
-  '.cm-pebble-checkbox': {
-    cursor: 'pointer',
-    accentColor: 'var(--accent)',
-    verticalAlign: 'middle',
-    marginRight: '4px',
-  },
   '.cm-pebble-tag': {
-    backgroundColor: 'var(--tag-bg)',
-    color: 'var(--tag-fg)',
-    borderRadius: 'var(--radius-pill)',
-    padding: '1px 6px',
-    fontSize: '0.9em',
+    backgroundColor: 'transparent',
+    color: 'var(--editor-muted)',
+    borderRadius: '0',
+    padding: '0',
+    fontSize: 'inherit',
     cursor: 'pointer',
   },
   '.cm-pebble-wikilink': {
@@ -135,6 +149,19 @@ class CheckboxWidget extends WidgetType {
   }
 }
 
+class BulletWidget extends WidgetType {
+  override eq(): boolean {
+    return true;
+  }
+
+  override toDOM(): HTMLElement {
+    const span = document.createElement('span');
+    span.className = 'cm-pebble-list-bullet';
+    span.textContent = '•';
+    return span;
+  }
+}
+
 class KatexWidget extends WidgetType {
   constructor(private readonly tex: string) {
     super();
@@ -176,11 +203,21 @@ function isSelectionInside(state: EditorState, from: number, to: number): boolea
   return false;
 }
 
+function isRangeInList(from: number, to: number, ranges: ReadonlyArray<readonly [number, number]>): boolean {
+  for (const [rFrom, rTo] of ranges) {
+    if (from < rTo && to > rFrom) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function buildVisibleDecorations(view: EditorView): DecorationSet {
   const decos: Range<Decoration>[] = [];
   const { state } = view;
   const doc = state.doc;
   const seenLines = new Set<number>();
+  const editorFocused = view.hasFocus;
 
   for (const { from, to } of view.visibleRanges) {
     let line = doc.lineAt(from);
@@ -192,19 +229,29 @@ function buildVisibleDecorations(view: EditorView): DecorationSet {
 
         if (!isInsideNode(state, line.from, ['FencedCode', 'CodeBlock'])) {
           const text = line.text;
+          const isActiveLine = editorFocused && isSelectionInside(state, line.from, line.to);
 
           const headingMatch = HEADING_RE.exec(text);
-          if (headingMatch && headingMatch[1]) {
+          if (headingMatch && headingMatch[1] && headingMatch[2] !== undefined) {
             const level = headingMatch[1].length;
+            const markEnd = line.from + level + headingMatch[2].length;
+            const isTitle =
+              level === 1 && state.doc.sliceString(0, line.from).trim().length === 0;
             decos.push(
-              Decoration.line({ class: `cm-pebble-heading cm-pebble-h${level}` }).range(line.from),
+              Decoration.line({
+                class: `cm-pebble-heading cm-pebble-h${level}${isTitle ? ' cm-pebble-title' : ''}`,
+              }).range(line.from),
             );
-            decos.push(
-              Decoration.mark({ class: 'cm-pebble-heading-mark' }).range(
-                line.from,
-                line.from + level,
-              ),
-            );
+            if (isActiveLine) {
+              decos.push(
+                Decoration.mark({ class: 'cm-pebble-heading-mark' }).range(
+                  line.from,
+                  line.from + level,
+                ),
+              );
+            } else {
+              decos.push(Decoration.replace({}).range(line.from, markEnd));
+            }
           }
 
           const calloutMatch = CALLOUT_RE.exec(text);
@@ -218,15 +265,129 @@ function buildVisibleDecorations(view: EditorView): DecorationSet {
           }
 
           const checkboxMatch = CHECKBOX_RE.exec(text);
-          if (checkboxMatch && checkboxMatch[1] !== undefined && checkboxMatch[2] !== undefined) {
-            const boxFrom = line.from + checkboxMatch[1].length;
+          if (
+            checkboxMatch &&
+            checkboxMatch[1] !== undefined &&
+            checkboxMatch[2] !== undefined &&
+            checkboxMatch[3] !== undefined
+          ) {
+            const bulletFrom = line.from + checkboxMatch[1].length;
+            const boxFrom = bulletFrom + checkboxMatch[2].length;
             const boxTo = boxFrom + 3;
-            const checked = checkboxMatch[2].toLowerCase() === 'x';
+            const checked = checkboxMatch[3].toLowerCase() === 'x';
+            if (isActiveLine) {
+              decos.push(
+                Decoration.mark({ class: 'cm-pebble-mark-muted' }).range(bulletFrom, boxFrom),
+              );
+            } else {
+              decos.push(Decoration.replace({}).range(bulletFrom, boxFrom));
+            }
             decos.push(
               Decoration.replace({
                 widget: new CheckboxWidget(checked, boxFrom),
               }).range(boxFrom, boxTo),
             );
+          } else {
+            const listMatch = LIST_BULLET_RE.exec(text);
+            if (listMatch && listMatch[1] !== undefined && listMatch[2] !== undefined) {
+              const dashFrom = line.from + listMatch[1].length;
+              const dashTo = dashFrom + listMatch[2].length;
+              if (isActiveLine) {
+                decos.push(
+                  Decoration.mark({ class: 'cm-pebble-mark-muted' }).range(dashFrom, dashTo),
+                );
+              } else {
+                decos.push(
+                  Decoration.replace({ widget: new BulletWidget() }).range(dashFrom, dashTo),
+                );
+              }
+            }
+          }
+
+          const codeRanges: Array<readonly [number, number]> = [];
+          INLINE_CODE_RE.lastIndex = 0;
+          let codeMatch: RegExpExecArray | null;
+          while ((codeMatch = INLINE_CODE_RE.exec(text)) !== null) {
+            const cFrom = line.from + codeMatch.index;
+            const cTo = cFrom + codeMatch[0].length;
+            codeRanges.push([cFrom, cTo]);
+            if (isActiveLine) {
+              decos.push(
+                Decoration.mark({ class: 'cm-pebble-mark-muted' }).range(cFrom, cFrom + 1),
+              );
+              decos.push(
+                Decoration.mark({ class: 'cm-pebble-mark-muted' }).range(cTo - 1, cTo),
+              );
+            } else {
+              decos.push(Decoration.replace({}).range(cFrom, cFrom + 1));
+              decos.push(Decoration.replace({}).range(cTo - 1, cTo));
+            }
+          }
+
+          STRIKE_RE.lastIndex = 0;
+          let strikeMatch: RegExpExecArray | null;
+          while ((strikeMatch = STRIKE_RE.exec(text)) !== null) {
+            const sFrom = line.from + strikeMatch.index;
+            const sTo = sFrom + strikeMatch[0].length;
+            if (isRangeInList(sFrom, sTo, codeRanges)) continue;
+            decos.push(
+              Decoration.mark({ class: 'cm-pebble-strike' }).range(sFrom + 2, sTo - 2),
+            );
+            if (isActiveLine) {
+              decos.push(
+                Decoration.mark({ class: 'cm-pebble-mark-muted' }).range(sFrom, sFrom + 2),
+              );
+              decos.push(
+                Decoration.mark({ class: 'cm-pebble-mark-muted' }).range(sTo - 2, sTo),
+              );
+            } else {
+              decos.push(Decoration.replace({}).range(sFrom, sFrom + 2));
+              decos.push(Decoration.replace({}).range(sTo - 2, sTo));
+            }
+          }
+
+          BOLD_RE.lastIndex = 0;
+          let boldMatch: RegExpExecArray | null;
+          while ((boldMatch = BOLD_RE.exec(text)) !== null) {
+            const bFrom = line.from + boldMatch.index;
+            const bTo = bFrom + boldMatch[0].length;
+            if (isRangeInList(bFrom, bTo, codeRanges)) continue;
+            decos.push(
+              Decoration.mark({ class: 'cm-pebble-bold' }).range(bFrom + 2, bTo - 2),
+            );
+            if (isActiveLine) {
+              decos.push(
+                Decoration.mark({ class: 'cm-pebble-mark-muted' }).range(bFrom, bFrom + 2),
+              );
+              decos.push(
+                Decoration.mark({ class: 'cm-pebble-mark-muted' }).range(bTo - 2, bTo),
+              );
+            } else {
+              decos.push(Decoration.replace({}).range(bFrom, bFrom + 2));
+              decos.push(Decoration.replace({}).range(bTo - 2, bTo));
+            }
+          }
+
+          ITALIC_RE.lastIndex = 0;
+          let italicMatch: RegExpExecArray | null;
+          while ((italicMatch = ITALIC_RE.exec(text)) !== null) {
+            const iFrom = line.from + italicMatch.index;
+            const iTo = iFrom + italicMatch[0].length;
+            if (isRangeInList(iFrom, iTo, codeRanges)) continue;
+            decos.push(
+              Decoration.mark({ class: 'cm-pebble-italic' }).range(iFrom + 1, iTo - 1),
+            );
+            if (isActiveLine) {
+              decos.push(
+                Decoration.mark({ class: 'cm-pebble-mark-muted' }).range(iFrom, iFrom + 1),
+              );
+              decos.push(
+                Decoration.mark({ class: 'cm-pebble-mark-muted' }).range(iTo - 1, iTo),
+              );
+            } else {
+              decos.push(Decoration.replace({}).range(iFrom, iFrom + 1));
+              decos.push(Decoration.replace({}).range(iTo - 1, iTo));
+            }
           }
 
           INLINE_MATH_RE.lastIndex = 0;
@@ -240,7 +401,7 @@ function buildVisibleDecorations(view: EditorView): DecorationSet {
             const prevChar = mathMatch.index > 0 ? text[mathMatch.index - 1] : '';
             const nextChar = text[mathMatch.index + raw.length] ?? '';
             if (prevChar === '$' || nextChar === '$') continue;
-            if (isInsideNode(state, matchFrom, ['InlineCode'])) continue;
+            if (isRangeInList(matchFrom, matchTo, codeRanges)) continue;
 
             if (isSelectionInside(state, matchFrom, matchTo)) {
               decos.push(
@@ -261,7 +422,7 @@ function buildVisibleDecorations(view: EditorView): DecorationSet {
             if (!tagName || /^\d+$/.test(tagName)) continue;
             const tagFrom = line.from + tagMatch.index + lead.length;
             const tagTo = tagFrom + 1 + tagName.length;
-            if (isInsideNode(state, tagFrom, ['InlineCode'])) continue;
+            if (isRangeInList(tagFrom, tagTo, codeRanges)) continue;
             decos.push(
               Decoration.mark({
                 class: 'cm-pebble-tag',
@@ -278,13 +439,30 @@ function buildVisibleDecorations(view: EditorView): DecorationSet {
             if (!rawLink || !target) continue;
             const linkFrom = line.from + linkMatch.index;
             const linkTo = linkFrom + rawLink.length;
-            if (isInsideNode(state, linkFrom, ['InlineCode'])) continue;
-            decos.push(
-              Decoration.mark({
-                class: 'cm-pebble-wikilink',
-                attributes: { 'data-wikilink': target },
-              }).range(linkFrom, linkTo),
-            );
+            if (isRangeInList(linkFrom, linkTo, codeRanges)) continue;
+            if (isActiveLine) {
+              decos.push(
+                Decoration.mark({ class: 'cm-pebble-mark-muted' }).range(linkFrom, linkFrom + 2),
+              );
+              decos.push(
+                Decoration.mark({
+                  class: 'cm-pebble-wikilink',
+                  attributes: { 'data-wikilink': target },
+                }).range(linkFrom + 2, linkTo - 2),
+              );
+              decos.push(
+                Decoration.mark({ class: 'cm-pebble-mark-muted' }).range(linkTo - 2, linkTo),
+              );
+            } else {
+              decos.push(Decoration.replace({}).range(linkFrom, linkFrom + 2));
+              decos.push(
+                Decoration.mark({
+                  class: 'cm-pebble-wikilink',
+                  attributes: { 'data-wikilink': target },
+                }).range(linkFrom + 2, linkTo - 2),
+              );
+              decos.push(Decoration.replace({}).range(linkTo - 2, linkTo));
+            }
           }
         }
       }
@@ -307,7 +485,7 @@ export function createLivePreviewExtension(opts: LivePreviewOptions): Extension 
       }
 
       update(update: ViewUpdate): void {
-        if (update.docChanged || update.viewportChanged || update.selectionSet) {
+        if (update.docChanged || update.viewportChanged || update.selectionSet || update.focusChanged) {
           this.decorations = buildVisibleDecorations(update.view);
         }
       }

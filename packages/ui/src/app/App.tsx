@@ -1,18 +1,19 @@
 import type { DocStore } from '@pebble/core';
-import { applyTheme, THEME_IDS, type Mode, type ThemeId } from '@pebble/themes';
-import { useCallback, useEffect, useState } from 'react';
+import { applyTheme, THEME_IDS, THEMES, type Mode, type ThemeId } from '@pebble/themes';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BackupBanner } from '../components/BackupBanner';
 import { CommandPalette } from '../components/CommandPalette';
 import { Icon } from '../components/Icon';
 import { QuickCaptureModal } from '../components/QuickCaptureModal';
 import { SettingsModal } from '../components/SettingsModal';
 import { SyncStatusBadge } from '../components/SyncStatusBadge';
-import type { PlatformBridge } from '../platform/bridge';
+import type { PlatformBridge, PlatformCapabilities } from '../platform/bridge';
 import { useUiStore } from '../state/uiStore';
 import { useVault } from '../vault/context';
 import { BoardView } from '../views/BoardView';
 import { CanvasView } from '../views/CanvasView';
 import { TodayView } from '../views/TodayView';
+import { handleAppBackButton } from './backHandler';
 
 const THEME_KV_KEY = 'ui:themeId';
 const MODE_KV_KEY = 'ui:mode';
@@ -32,6 +33,13 @@ function isMode(value: string | null): value is Mode {
   return value === 'light' || value === 'dark';
 }
 
+function resolveEffectiveMaterial(
+  themeId: ThemeId,
+  cap: PlatformCapabilities['windowMaterial'],
+): PlatformCapabilities['windowMaterial'] {
+  return THEMES[themeId].nativeMaterial === 'vibrancy' ? cap : 'none';
+}
+
 export function App({ bridge, kv }: AppProps) {
   const vault = useVault();
 
@@ -46,9 +54,11 @@ export function App({ bridge, kv }: AppProps) {
   const lastSyncAt = useUiStore((s) => s.lastSyncAt);
   const syncError = useUiStore((s) => s.syncError);
   const toast = useUiStore((s) => s.toast);
+  const undoToast = useUiStore((s) => s.undoToast);
 
   const setView = useUiStore((s) => s.setView);
   const openNoteView = useUiStore((s) => s.openNoteView);
+  const goBack = useUiStore((s) => s.goBack);
   const setSelectedTag = useUiStore((s) => s.setSelectedTag);
   const setPaletteOpen = useUiStore((s) => s.setPaletteOpen);
   const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
@@ -61,6 +71,14 @@ export function App({ bridge, kv }: AppProps) {
   const setSyncError = useUiStore((s) => s.setSyncError);
   const showToast = useUiStore((s) => s.showToast);
   const clearToast = useUiStore((s) => s.clearToast);
+  const clearUndoToast = useUiStore((s) => s.clearUndoToast);
+
+  const creatingRef = useRef(false);
+  const undoingRef = useRef(false);
+  const lastMaterialRef = useRef<{
+    material: PlatformCapabilities['windowMaterial'];
+    mode: Mode;
+  } | null>(null);
 
   const [ready, setReady] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
@@ -71,6 +89,8 @@ export function App({ bridge, kv }: AppProps) {
   const [syncSnapshot, setSyncSnapshot] = useState(() => vault.getSyncSnapshot());
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [quickCaptureInitialText, setQuickCaptureInitialText] = useState('');
+  const quickCaptureOpenRef = useRef(quickCaptureOpen);
+  quickCaptureOpenRef.current = quickCaptureOpen;
 
   useEffect(() => {
     let cancelled = false;
@@ -113,8 +133,12 @@ export function App({ bridge, kv }: AppProps) {
       setThemeId(resolvedTheme);
       setMode(resolvedMode);
       setSeedColor(resolvedSeed);
+      const effectiveMaterial = resolveEffectiveMaterial(
+        resolvedTheme,
+        bridge.capabilities.windowMaterial,
+      );
       document.documentElement.setAttribute('data-platform', bridge.platform);
-      document.documentElement.setAttribute('data-material', bridge.capabilities.windowMaterial);
+      document.documentElement.setAttribute('data-material', effectiveMaterial);
       applyTheme(document.documentElement, resolvedTheme, resolvedMode, resolvedSeed);
 
       setLastBackupAt(vault.getLastBackupAt());
@@ -167,11 +191,24 @@ export function App({ bridge, kv }: AppProps) {
   }, [startAttempt, vault, bridge, kv, setThemeId, setMode, setSeedColor, setLastBackupAt, setSyncStatus, setLastSyncAt, setSyncError]);
 
   useEffect(() => {
+    if (!ready) return;
+    const effectiveMaterial = resolveEffectiveMaterial(
+      themeId,
+      bridge.capabilities.windowMaterial,
+    );
     document.documentElement.setAttribute('data-platform', bridge.platform);
-    document.documentElement.setAttribute('data-material', bridge.capabilities.windowMaterial);
+    document.documentElement.setAttribute('data-material', effectiveMaterial);
     applyTheme(document.documentElement, themeId, mode, seedColor);
-    void bridge.setWindowMaterial(bridge.capabilities.windowMaterial);
-  }, [bridge, themeId, mode, seedColor]);
+
+    const prev = lastMaterialRef.current;
+    if (prev === null || prev.material !== effectiveMaterial || prev.mode !== mode) {
+      lastMaterialRef.current = { material: effectiveMaterial, mode };
+      void bridge.setWindowMaterial(effectiveMaterial, mode).catch((err: unknown) => {
+        console.warn('Failed to set window material', err);
+        document.documentElement.setAttribute('data-material', 'none');
+      });
+    }
+  }, [ready, bridge, themeId, mode, seedColor]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -188,6 +225,41 @@ export function App({ bridge, kv }: AppProps) {
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [setPaletteOpen, settingsOpen, quickCaptureOpen]);
+
+  useEffect(() => {
+    if (!bridge.onBackButton) return;
+    return bridge.onBackButton(() => {
+      const ui = useUiStore.getState();
+      return handleAppBackButton({
+        hasOpenActionMenu: ui.activeActionMenuClose !== null,
+        closeActionMenu: () => {
+          ui.activeActionMenuClose?.();
+        },
+        quickCaptureOpen: quickCaptureOpenRef.current,
+        closeQuickCapture: () => {
+          setQuickCaptureOpen(false);
+          setQuickCaptureInitialText('');
+        },
+        settingsOpen: ui.settingsOpen,
+        closeSettings: () => {
+          setFocusSyncSection(false);
+          setSettingsOpen(false);
+        },
+        paletteOpen: ui.paletteOpen,
+        closePalette: () => {
+          setPaletteOpen(false);
+        },
+        view: ui.view,
+        goBackFromNote: () => {
+          goBack(vault.getIndex());
+        },
+        goToToday: () => {
+          setView('today');
+        },
+        leaveApp: bridge.leaveApp ? () => bridge.leaveApp?.() : undefined,
+      });
+    });
+  }, [bridge, vault, goBack, setPaletteOpen, setSettingsOpen, setView]);
 
   useEffect(() => {
     const drain = () => {
@@ -243,6 +315,27 @@ export function App({ bridge, kv }: AppProps) {
       clearTimeout(timer);
     };
   }, [toast, clearToast]);
+
+  useEffect(() => {
+    undoingRef.current = false;
+    if (undoToast === null) return;
+    const timer = setTimeout(() => {
+      clearUndoToast();
+    }, 8000);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [undoToast, clearUndoToast]);
+
+  const handleUndoClick = useCallback(() => {
+    if (undoToast === null || undoingRef.current) return;
+    undoingRef.current = true;
+    const { onUndo } = undoToast;
+    clearUndoToast();
+    void onUndo().catch(() => {
+      showToast({ kind: 'error', text: 'Could not restore note.' });
+    });
+  }, [undoToast, clearUndoToast, showToast]);
 
   const handleSelectTheme = useCallback(
     (nextTheme: ThemeId) => {
@@ -346,11 +439,20 @@ export function App({ bridge, kv }: AppProps) {
 
   const handleCreateNote = useCallback(
     (kind: 'card' | 'note') => {
-      void vault.createNote(kind).then((id) => {
-        openNoteView(id);
-      });
+      if (creatingRef.current) return;
+      creatingRef.current = true;
+      void (async () => {
+        try {
+          const id = await vault.createNote(kind);
+          openNoteView(id);
+        } catch {
+          showToast({ kind: 'error', text: 'Could not create note.' });
+        } finally {
+          creatingRef.current = false;
+        }
+      })();
     },
-    [vault, openNoteView],
+    [vault, openNoteView, showToast],
   );
 
   const handleSelectTag = useCallback(
@@ -380,33 +482,20 @@ export function App({ bridge, kv }: AppProps) {
         <nav className="app-chrome-nav" aria-label="Primary navigation">
           <button
             type="button"
-            className={view === 'today' ? 'btn-primary' : 'btn'}
+            className={view === 'today' ? 'nav-tab nav-tab-active' : 'nav-tab'}
             aria-current={view === 'today' ? 'page' : undefined}
             onClick={() => setView('today')}
           >
-            <Icon name="today" size={16} />
-            <span>Today</span>
+            Today
           </button>
           <button
             type="button"
-            className={view === 'board' ? 'btn-primary' : 'btn'}
+            className={view === 'board' ? 'nav-tab nav-tab-active' : 'nav-tab'}
             aria-current={view === 'board' ? 'page' : undefined}
             onClick={() => setView('board')}
           >
-            <Icon name="board" size={16} />
-            <span>Board</span>
+            Board
           </button>
-          {activeNoteId !== null && (
-            <button
-              type="button"
-              className={view === 'canvas' ? 'btn-primary' : 'btn'}
-              aria-current={view === 'canvas' ? 'page' : undefined}
-              onClick={() => setView('canvas')}
-            >
-              <Icon name="canvas" size={16} />
-              <span>Canvas</span>
-            </button>
-          )}
         </nav>
 
         <div className="app-chrome-actions">
@@ -418,21 +507,26 @@ export function App({ bridge, kv }: AppProps) {
           />
           <button
             type="button"
-            className="btn"
+            className="chrome-action-btn"
             aria-keyshortcuts="Meta+K Control+K"
             onClick={() => setPaletteOpen(true)}
           >
-            <Icon name="search" size={16} />
-            <span>Search</span>
-            <span className="badge" aria-hidden="true">⌘K</span>
+            <span className="chrome-action-icon" aria-hidden="true">
+              <Icon name="search" size={18} />
+            </span>
+            <span className="chrome-action-label">Search</span>
+            <kbd className="chrome-shortcut" aria-hidden="true">⌘K</kbd>
           </button>
           <button
             type="button"
-            className="btn"
+            className="chrome-action-btn"
+            aria-label="Settings"
             onClick={() => setSettingsOpen(true)}
           >
-            <Icon name="settings" size={16} />
-            <span>Settings</span>
+            <span className="chrome-action-icon" aria-hidden="true">
+              <Icon name="settings" size={18} />
+            </span>
+            <span className="chrome-action-label">Settings</span>
           </button>
         </div>
       </header>
@@ -499,12 +593,12 @@ export function App({ bridge, kv }: AppProps) {
         ) : view === 'canvas' && activeNoteId !== null ? (
           <CanvasView
             noteId={activeNoteId}
-            onBackToBoard={() => setView('board')}
+            onBack={() => goBack(vault.getIndex())}
             onOpenNote={openNoteView}
             onSelectTag={handleSelectTag}
           />
         ) : (
-          <BoardView onOpenNote={openNoteView} />
+          <BoardView onOpenNote={openNoteView} onCreateNote={handleCreateNote} />
         )}
       </main>
 
@@ -568,7 +662,31 @@ export function App({ bridge, kv }: AppProps) {
         }}
       />
 
-      <div role="status" aria-live="polite">
+      <div className="toast-stack" role="status" aria-live="polite">
+        {undoToast !== null && (
+          <div className="card toast">
+            <div className="view-header">
+              <span>{undoToast.text}</span>
+              <div className="view-toolbar">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={handleUndoClick}
+                >
+                  Undo
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  aria-label="Dismiss notification"
+                  onClick={clearUndoToast}
+                >
+                  <Icon name="close" size={14} />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         {toast !== null && (
           <div className={toast.kind === 'error' ? 'card toast toast-error' : 'card toast'}>
             <div className="view-header">

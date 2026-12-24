@@ -27,21 +27,21 @@ function getStatusPresentation(
         label: 'Local only',
         ariaLabel: 'Sync status: Local only. Open Sync and E2EE settings',
         icon: 'sync-off',
-        className: 'btn',
+        className: 'sync-status-btn',
       };
     case 'idle':
       return {
         label: 'Sync ready',
         ariaLabel: 'Sync status: Ready. Click to sync now',
         icon: 'sync',
-        className: 'btn',
+        className: 'sync-status-btn',
       };
     case 'syncing':
       return {
         label: 'Syncing...',
         ariaLabel: 'Sync status: Syncing in progress',
         icon: 'sync',
-        className: 'btn',
+        className: 'sync-status-btn',
       };
     case 'synced':
       return {
@@ -50,21 +50,21 @@ function getStatusPresentation(
           ? `Sync status: Synced at ${lastSyncAt}. Click to sync now`
           : 'Sync status: Synced. Click to sync now',
         icon: 'check',
-        className: 'btn',
+        className: 'sync-status-btn',
       };
     case 'offline':
       return {
         label: 'Offline',
         ariaLabel: 'Sync status: Offline. Click to retry sync',
         icon: 'sync-off',
-        className: 'btn',
+        className: 'sync-status-btn',
       };
     case 'locked':
       return {
         label: 'Sync locked',
         ariaLabel: 'Sync status: Locked. Open settings to unlock E2EE',
         icon: 'sync-off',
-        className: 'btn btn-danger',
+        className: 'sync-status-btn sync-status-danger',
       };
     case 'error':
       return {
@@ -73,7 +73,7 @@ function getStatusPresentation(
           ? `Sync status: Error (${error}). Open Sync settings`
           : 'Sync status: Error. Open Sync settings',
         icon: 'sync-off',
-        className: 'btn btn-danger',
+        className: 'sync-status-btn sync-status-danger',
       };
   }
 }
@@ -91,8 +91,10 @@ export function SyncStatusBadge({ status, lastSyncAt, error, onClick }: SyncStat
       disabled={status === 'syncing'}
       onClick={onClick}
     >
-      <Icon name={presentation.icon} size={16} />
-      <span>{presentation.label}</span>
+      <span className="sync-status-icon" aria-hidden="true">
+        <Icon name={presentation.icon} size={16} />
+      </span>
+      <span className="sync-status-label">{presentation.label}</span>
     </button>
   );
 }

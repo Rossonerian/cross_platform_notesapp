@@ -12,7 +12,8 @@ export function mountPebbleApp(
   bridge: PlatformBridge,
   store: DocStore,
 ): void {
-  applyTheme(document.documentElement, 'liquid-glass', 'light', '#6750a4');
+  applyTheme(document.documentElement, 'loose-sheets', 'light', '#6750a4');
+  document.documentElement.dataset.material = 'none';
 
   const controller = new VaultController(store, bridge);
 

@@ -3,13 +3,23 @@ import { expect, test } from '@playwright/test';
 test('a deleted note can be restored from the Deleted list', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Board' }).first().click();
-  await page.getByRole('button', { name: 'Delete Project Ideas' }).click();
-  await expect(page.getByRole('button', { name: 'Delete Project Ideas' })).toHaveCount(0);
+  const board = page.getByRole('region', { name: 'Board' });
+  const card = board.getByRole('heading', { name: 'Project Ideas' });
+  const actions = board.getByRole('button', { name: 'Actions for Project Ideas' });
+  const deletedFilter = board.getByRole('button', { name: 'Deleted', exact: true });
 
-  await page.getByRole('button', { name: 'Deleted', exact: true }).click();
-  await page.getByRole('button', { name: 'Restore Project Ideas' }).click();
-  await page.getByRole('button', { name: 'Hide Deleted' }).click();
-  await expect(page.getByRole('button', { name: 'Delete Project Ideas' })).toBeVisible();
+  await actions.click();
+  await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+  await expect(card).toHaveCount(0);
+
+  await deletedFilter.click();
+  await expect(card).toBeVisible();
+  await actions.click();
+  await page.getByRole('menuitem', { name: 'Restore', exact: true }).click();
+  await expect(card).toHaveCount(0);
+
+  await deletedFilter.click();
+  await expect(card).toBeVisible();
 });
 
 test('a database that cannot open shows an error with a working retry', async ({ page }) => {
