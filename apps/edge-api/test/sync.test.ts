@@ -394,9 +394,9 @@ describe('@pebble/edge-api', () => {
       },
       body: JSON.stringify({
         enabled: true,
-        kdfSalt: 'salt-b64',
-        kdfIterations: 100000,
-        keyCheck: 'check-b64',
+        kdfSalt: btoa('0123456789abcdef'),
+        kdfIterations: 600000,
+        keyCheck: btoa('check-value'),
       }),
     });
     expect(enableE2ee.status).toBe(200);
@@ -728,6 +728,483 @@ describe('@pebble/edge-api', () => {
     expect(page2.status).toBe(200);
     expect((page2.body.updates as unknown[]).length).toBe(5);
     expect(page2.body.hasMore).toBe(false);
+
+    await pg.close();
+  });
+
+  it('S1: first statement in push transaction locks edge_vaults with FOR UPDATE', async () => {
+    const pg = new PGlite();
+    const baseDb = createPgliteExecutor(pg);
+    await migrateDatabase(baseDb);
+
+    const recordedTxSql: string[] = [];
+    let recordTx = false;
+    const db: SqlExecutor = {
+      query: (sql, params) => baseDb.query(sql, params),
+      transaction: (fn) =>
+        baseDb.transaction(async (tx) => {
+          const wrappedTx: SqlExecutor = {
+            query: (sql, params) => {
+              if (recordTx) {
+                recordedTxSql.push(sql);
+              }
+              return tx.query(sql, params);
+            },
+            transaction: (nested) => nested(wrappedTx),
+          };
+          return fn(wrappedTx);
+        }),
+    };
+
+    const app = createEdgeApp({ db, bootstrapSecret: 'test-bootstrap-secret' });
+    const d1 = await bootstrapAndClaim(app);
+
+    recordTx = true;
+    const noteId = crypto.randomUUID();
+    const pushRes = await jsonReq(app, '/v1/sync/push', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${d1.token}`,
+      },
+      body: JSON.stringify({
+        registry: [{ id: noteId, kind: 'note', deletedAt: null }],
+        updates: [],
+      }),
+    });
+    recordTx = false;
+
+    expect(pushRes.status).toBe(200);
+    expect(recordedTxSql.length).toBeGreaterThan(0);
+    expect(recordedTxSql[0]).toMatch(/FROM\s+edge_vaults/i);
+    expect(recordedTxSql[0]).toMatch(/FOR\s+UPDATE/i);
+    await pg.close();
+  });
+
+  it('S2: pull derives latestSeq from returned rows so concurrent commits are not skipped', async () => {
+    const pg = new PGlite();
+    const baseDb = createPgliteExecutor(pg);
+    await migrateDatabase(baseDb);
+
+    const noteId = crypto.randomUUID();
+    const u1 = crypto.randomUUID();
+    const u2 = crypto.randomUUID();
+    let userIdForInject = '';
+    let injectAfterSelect = false;
+
+    const db: SqlExecutor = {
+      async query<T extends SqlRow = SqlRow>(
+        sql: string,
+        params?: readonly unknown[],
+      ): Promise<T[]> {
+        const rows = await baseDb.query<T>(sql, params);
+        if (
+          injectAfterSelect &&
+          sql.includes('FROM note_updates') &&
+          sql.includes('ORDER BY seq ASC')
+        ) {
+          injectAfterSelect = false;
+          await baseDb.query(
+            `INSERT INTO note_updates (client_update_id, note_id, user_id, client_id, payload, encrypted, is_snapshot)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+            [u2, noteId, userIdForInject, 'c2', new Uint8Array([9, 8, 7]), false, false],
+          );
+        }
+        return rows;
+      },
+      transaction: (fn) => baseDb.transaction(fn),
+    };
+
+    const app = createEdgeApp({ db, bootstrapSecret: 'test-bootstrap-secret' });
+    const d1 = await bootstrapAndClaim(app);
+    userIdForInject = d1.vaultId;
+
+    const push1 = await jsonReq(app, '/v1/sync/push', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${d1.token}`,
+      },
+      body: JSON.stringify({
+        registry: [{ id: noteId, kind: 'note', deletedAt: null }],
+        updates: [
+          {
+            clientUpdateId: u1,
+            noteId,
+            clientId: 'c1',
+            payloadB64: btoa('first'),
+            encrypted: false,
+          },
+        ],
+      }),
+    });
+    expect(push1.status).toBe(200);
+
+    injectAfterSelect = true;
+    const pull1 = await jsonReq(app, '/v1/sync/pull?sinceSeq=0', {
+      headers: { Authorization: `Bearer ${d1.token}` },
+    });
+    expect(pull1.status).toBe(200);
+    const updates1 = pull1.body.updates as Array<{ clientUpdateId: string; seq: number }>;
+    expect(updates1).toHaveLength(1);
+    expect(updates1[0]?.clientUpdateId).toBe(u1);
+    expect(pull1.body.latestSeq).toBe(updates1[0]?.seq);
+
+    const pull2 = await jsonReq(
+      app,
+      `/v1/sync/pull?sinceSeq=${String(pull1.body.latestSeq)}`,
+      { headers: { Authorization: `Bearer ${d1.token}` } },
+    );
+    expect(pull2.status).toBe(200);
+    const updates2 = pull2.body.updates as Array<{ clientUpdateId: string; seq: number }>;
+    expect(updates2).toHaveLength(1);
+    expect(updates2[0]?.clientUpdateId).toBe(u2);
+
+    const pull3 = await jsonReq(
+      app,
+      `/v1/sync/pull?sinceSeq=${String(pull2.body.latestSeq)}`,
+      { headers: { Authorization: `Bearer ${d1.token}` } },
+    );
+    expect(pull3.status).toBe(200);
+    expect(pull3.body.updates).toEqual([]);
+    expect(pull3.body.latestSeq).toBe(pull2.body.latestSeq);
+
+    await pg.close();
+  });
+
+  it('S3: validates E2EE params and handles idempotent vs conflicting PUT /v1/vault/e2ee', async () => {
+    const { pg, app } = await setupTestApp();
+    const d1 = await bootstrapAndClaim(app);
+
+    const validSalt = btoa('0123456789abcdef');
+    const validKeyCheck = btoa('key-check-bytes');
+
+    const badCases = [
+      { enabled: true, kdfSalt: validSalt, kdfIterations: 599999, keyCheck: validKeyCheck },
+      { enabled: true, kdfSalt: validSalt, kdfIterations: 5000001, keyCheck: validKeyCheck },
+      { enabled: true, kdfSalt: validSalt, kdfIterations: 600000.5, keyCheck: validKeyCheck },
+      { enabled: true, kdfSalt: btoa('short'), kdfIterations: 600000, keyCheck: validKeyCheck },
+      { enabled: true, kdfSalt: 'not!base64!', kdfIterations: 600000, keyCheck: validKeyCheck },
+      { enabled: true, kdfSalt: validSalt, kdfIterations: 600000, keyCheck: '' },
+      { enabled: true, kdfSalt: validSalt, kdfIterations: 600000, keyCheck: 'bad!' },
+    ];
+    for (const payload of badCases) {
+      const res = await jsonReq(app, '/v1/vault/e2ee', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${d1.token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      expect(res.status).toBe(400);
+    }
+
+    const enableRes = await jsonReq(app, '/v1/vault/e2ee', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${d1.token}`,
+      },
+      body: JSON.stringify({
+        enabled: true,
+        kdfSalt: validSalt,
+        kdfIterations: 600000,
+        keyCheck: validKeyCheck,
+      }),
+    });
+    expect(enableRes.status).toBe(200);
+    expect(enableRes.body).toEqual({ ok: true });
+
+    // Identical repeat returns 200 { ok: true }
+    const repeatRes = await jsonReq(app, '/v1/vault/e2ee', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${d1.token}`,
+      },
+      body: JSON.stringify({
+        enabled: true,
+        kdfSalt: validSalt,
+        kdfIterations: 600000,
+        keyCheck: validKeyCheck,
+      }),
+    });
+    expect(repeatRes.status).toBe(200);
+    expect(repeatRes.body).toEqual({ ok: true });
+
+    // Different params return 409
+    const conflictRes = await jsonReq(app, '/v1/vault/e2ee', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${d1.token}`,
+      },
+      body: JSON.stringify({
+        enabled: true,
+        kdfSalt: validSalt,
+        kdfIterations: 700000,
+        keyCheck: validKeyCheck,
+      }),
+    });
+    expect(conflictRes.status).toBe(409);
+    expect(conflictRes.body.error).toBe('Encryption is already on for this vault');
+
+    await pg.close();
+  });
+
+  it('S4: rejects invalid/unknown items per-note without blocking valid items and resolves dailyDate collisions', async () => {
+    const { pg, app } = await setupTestApp();
+    const d1 = await bootstrapAndClaim(app);
+    const tenantB = await bootstrapAndClaim(app, 'test-bootstrap-secret', 'Tenant B');
+
+    const validNoteId = crypto.randomUUID();
+    const validUpdateId = crypto.randomUUID();
+    const badB64NoteId = crypto.randomUUID();
+    const badB64UpdateId = crypto.randomUUID();
+    const unknownNoteId = crypto.randomUUID();
+    const unknownUpdateId = crypto.randomUUID();
+    const badDateNoteId = crypto.randomUUID();
+    const nullByteNoteId = crypto.randomUUID();
+
+    const pushRes = await jsonReq(app, '/v1/sync/push', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${d1.token}`,
+      },
+      body: JSON.stringify({
+        registry: [
+          {
+            id: validNoteId,
+            kind: 'note',
+            deletedAt: null,
+            plainIndex: { title: 'Valid', tags: ['ok'], pinned: false, archived: false },
+          },
+          { id: 'not-a-uuid', kind: 'note', deletedAt: null },
+          { id: badDateNoteId, kind: 'daily', dailyDate: '2026-02-30', deletedAt: null },
+          {
+            id: nullByteNoteId,
+            kind: 'note',
+            deletedAt: null,
+            plainIndex: { title: 'bad\u0000title', tags: [], pinned: false, archived: false },
+          },
+          { id: badB64NoteId, kind: 'note', deletedAt: null },
+        ],
+        updates: [
+          {
+            clientUpdateId: validUpdateId,
+            noteId: validNoteId,
+            clientId: 'c1',
+            payloadB64: btoa('good'),
+            encrypted: false,
+          },
+          {
+            clientUpdateId: badB64UpdateId,
+            noteId: badB64NoteId,
+            clientId: 'c1',
+            payloadB64: '!!!not-base64!!!',
+            encrypted: false,
+          },
+          {
+            clientUpdateId: unknownUpdateId,
+            noteId: unknownNoteId,
+            clientId: 'c1',
+            payloadB64: btoa('orphan'),
+            encrypted: false,
+          },
+        ],
+      }),
+    });
+
+    expect(pushRes.status).toBe(200);
+    expect(pushRes.body.ackIds).toEqual([validUpdateId]);
+    expect(pushRes.body.rejected).toEqual([
+      { noteId: 'not-a-uuid', reason: 'invalid' },
+      { noteId: badDateNoteId, reason: 'invalid' },
+      { noteId: nullByteNoteId, reason: 'invalid' },
+      { noteId: badB64NoteId, reason: 'invalid' },
+      { noteId: unknownNoteId, reason: 'unknown_note' },
+    ]);
+
+    // Daily date collision: two different notes for the same day
+    const daily1 = crypto.randomUUID();
+    const daily2 = crypto.randomUUID();
+    const daily3 = crypto.randomUUID();
+    const du1 = crypto.randomUUID();
+    const du2 = crypto.randomUUID();
+    const du3 = crypto.randomUUID();
+
+    const dailyPush1 = await jsonReq(app, '/v1/sync/push', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${d1.token}`,
+      },
+      body: JSON.stringify({
+        registry: [
+          { id: daily1, kind: 'daily', dailyDate: '2026-05-01', deletedAt: null },
+          { id: daily2, kind: 'daily', dailyDate: '2026-05-01', deletedAt: null },
+        ],
+        updates: [
+          { clientUpdateId: du1, noteId: daily1, clientId: 'c1', payloadB64: btoa('d1'), encrypted: false },
+          { clientUpdateId: du2, noteId: daily2, clientId: 'c1', payloadB64: btoa('d2'), encrypted: false },
+        ],
+      }),
+    });
+    expect(dailyPush1.status).toBe(200);
+    expect(dailyPush1.body.rejected).toEqual([]);
+    expect(dailyPush1.body.ackIds).toEqual([du1, du2]);
+
+    // Existing DB row wins over incoming note
+    const dailyPush2 = await jsonReq(app, '/v1/sync/push', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${d1.token}`,
+      },
+      body: JSON.stringify({
+        registry: [{ id: daily3, kind: 'daily', dailyDate: '2026-05-01', deletedAt: null }],
+        updates: [
+          { clientUpdateId: du3, noteId: daily3, clientId: 'c1', payloadB64: btoa('d3'), encrypted: false },
+        ],
+      }),
+    });
+    expect(dailyPush2.status).toBe(200);
+    expect(dailyPush2.body.rejected).toEqual([]);
+    expect(dailyPush2.body.ackIds).toEqual([du3]);
+
+    const pullRes = await jsonReq(app, '/v1/sync/pull?sinceSeq=0', {
+      headers: { Authorization: `Bearer ${d1.token}` },
+    });
+    const reg = pullRes.body.registry as Array<{ id: string; dailyDate?: string }>;
+    expect(reg.find((r) => r.id === daily1)?.dailyDate).toBe('2026-05-01');
+    expect(reg.find((r) => r.id === daily2)?.dailyDate).toBeUndefined();
+    expect(reg.find((r) => r.id === daily3)?.dailyDate).toBeUndefined();
+
+    // Cross-tenant registry conflict still returns 403
+    const crossReg = await jsonReq(app, '/v1/sync/push', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${tenantB.token}`,
+      },
+      body: JSON.stringify({
+        registry: [{ id: validNoteId, kind: 'note', deletedAt: null }],
+        updates: [],
+      }),
+    });
+    expect(crossReg.status).toBe(403);
+
+    await pg.close();
+  });
+
+  it('S5: uses constant statement count regardless of batch size and preserves request seq order', async () => {
+    const pg = new PGlite();
+    const baseDb = createPgliteExecutor(pg);
+    await migrateDatabase(baseDb);
+
+    let txCount = 0;
+    let counting = false;
+    const db: SqlExecutor = {
+      query: (sql, params) => baseDb.query(sql, params),
+      transaction: (fn) =>
+        baseDb.transaction(async (tx) => {
+          const wrappedTx: SqlExecutor = {
+            query: (sql, params) => {
+              if (counting) {
+                txCount++;
+              }
+              return tx.query(sql, params);
+            },
+            transaction: (nested) => nested(wrappedTx),
+          };
+          return fn(wrappedTx);
+        }),
+    };
+
+    const app = createEdgeApp({ db, bootstrapSecret: 'test-bootstrap-secret' });
+    const d1 = await bootstrapAndClaim(app);
+
+    const makeBatch = (n: number) => {
+      const registry = Array.from({ length: n }, () => ({
+        id: crypto.randomUUID(),
+        kind: 'note' as const,
+        deletedAt: null,
+        plainIndex: { title: 'Batch', tags: ['a', 'b'], pinned: false, archived: false },
+      }));
+      const updates = registry.map((r) => ({
+        clientUpdateId: crypto.randomUUID(),
+        noteId: r.id,
+        clientId: 'c1',
+        payloadB64: btoa('payload'),
+        encrypted: false,
+      }));
+      return { registry, updates };
+    };
+
+    const batch3 = makeBatch(3);
+    txCount = 0;
+    counting = true;
+    const res3 = await jsonReq(app, '/v1/sync/push', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${d1.token}`,
+      },
+      body: JSON.stringify(batch3),
+    });
+    counting = false;
+    const count3 = txCount;
+    expect(res3.status).toBe(200);
+
+    const batch100 = makeBatch(100);
+    txCount = 0;
+    counting = true;
+    const res100 = await jsonReq(app, '/v1/sync/push', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${d1.token}`,
+      },
+      body: JSON.stringify(batch100),
+    });
+    counting = false;
+    const count100 = txCount;
+    expect(res100.status).toBe(200);
+    expect(count100).toBe(count3);
+
+    // Check seq order equals request order for 50 updates
+    const orderNoteId = crypto.randomUUID();
+    const updates50 = Array.from({ length: 50 }, (_, i) => ({
+      clientUpdateId: crypto.randomUUID(),
+      noteId: orderNoteId,
+      clientId: 'c1',
+      payloadB64: btoa(`item-${i}`),
+      encrypted: false,
+    }));
+    const res50 = await jsonReq(app, '/v1/sync/push', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${d1.token}`,
+      },
+      body: JSON.stringify({
+        registry: [{ id: orderNoteId, kind: 'note', deletedAt: null }],
+        updates: updates50,
+      }),
+    });
+    expect(res50.status).toBe(200);
+
+    const pullRes = await jsonReq(app, '/v1/sync/pull?sinceSeq=0', {
+      headers: { Authorization: `Bearer ${d1.token}` },
+    });
+    const pulledForOrder = (
+      pullRes.body.updates as Array<{ noteId: string; clientUpdateId: string; seq: number }>
+    ).filter((u) => u.noteId === orderNoteId);
+    expect(pulledForOrder.map((u) => u.clientUpdateId)).toEqual(
+      updates50.map((u) => u.clientUpdateId),
+    );
 
     await pg.close();
   });

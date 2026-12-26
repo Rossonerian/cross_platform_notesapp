@@ -1,6 +1,7 @@
 import { Hono, type Context } from 'hono';
 import type { SqlExecutor } from './db.js';
 
+const MAX_E2EE_FIELD_BYTES = 1024;
 const MAX_BATCH_SIZE = 500;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const PAIR_CODE_TTL_MS = 10 * 60 * 1000;
@@ -216,6 +217,71 @@ function isNonEmptyString(v: unknown): v is string {
 
 function isValidNoteKind(v: unknown): v is 'daily' | 'card' | 'note' {
   return v === 'daily' || v === 'card' || v === 'note';
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function isUuid(v: unknown): v is string {
+  return typeof v === 'string' && UUID_RE.test(v);
+}
+
+function hasNullByte(v: string): boolean {
+  return v.includes('\0');
+}
+
+function tryDecodeBase64(s: string): Uint8Array | null {
+  try {
+    return base64ToBytes(s);
+  } catch {
+    return null;
+  }
+}
+
+function isRealIsoDate(v: unknown): v is string {
+  if (typeof v !== 'string' || !ISO_DATE_RE.test(v)) {
+    return false;
+  }
+  const year = Number(v.slice(0, 4));
+  const month = Number(v.slice(5, 7));
+  const day = Number(v.slice(8, 10));
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
+}
+
+function parseOptionalDate(v: unknown): { ok: true; value: string | null } | { ok: false } {
+  if (v === null || v === undefined) {
+    return { ok: true, value: null };
+  }
+  if (typeof v !== 'string' || hasNullByte(v) || v.trim().length === 0) {
+    return { ok: false };
+  }
+  const ms = Date.parse(v);
+  if (Number.isNaN(ms)) {
+    return { ok: false };
+  }
+  return { ok: true, value: new Date(ms).toISOString() };
+}
+
+function isValidPlainIndex(
+  v: unknown,
+): v is { title: string; tags: string[]; pinned: boolean; archived: boolean } {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) {
+    return false;
+  }
+  const pi = v as Record<string, unknown>;
+  return (
+    typeof pi.title === 'string' &&
+    !hasNullByte(pi.title) &&
+    Array.isArray(pi.tags) &&
+    pi.tags.every((t) => typeof t === 'string' && !hasNullByte(t)) &&
+    typeof pi.pinned === 'boolean' &&
+    typeof pi.archived === 'boolean'
+  );
 }
 
 export function createEdgeApp(deps: EdgeAppDeps): Hono {
@@ -477,6 +543,9 @@ export function createEdgeApp(deps: EdgeAppDeps): Hono {
     if (!isNonEmptyString(body.deviceId)) {
       throw new HttpRouteError(400, 'deviceId is required');
     }
+    if (!isUuid(body.deviceId.trim())) {
+      throw new HttpRouteError(400, 'deviceId must be a UUID');
+    }
 
     const updated = await deps.db.query<{ id: string }>(
       `UPDATE edge_devices
@@ -541,22 +610,52 @@ export function createEdgeApp(deps: EdgeAppDeps): Hono {
       throw new HttpRouteError(400, 'enabled boolean is required');
     }
     const enabled = body.enabled;
-    const kdfSalt = body.kdfSalt === null || body.kdfSalt === undefined ? null : String(body.kdfSalt);
-    const kdfIterations =
-      body.kdfIterations === null || body.kdfIterations === undefined
-        ? null
-        : Number(body.kdfIterations);
-    const keyCheck = body.keyCheck === null || body.keyCheck === undefined ? null : String(body.keyCheck);
+    let kdfSalt: string | null = null;
+    let kdfIterations: number | null = null;
+    let keyCheck: string | null = null;
 
     if (enabled) {
-      if (!kdfSalt || !keyCheck || kdfIterations === null || !Number.isInteger(kdfIterations) || kdfIterations <= 0) {
-        throw new HttpRouteError(400, 'kdfSalt, kdfIterations, and keyCheck are required when enabling E2EE');
+      if (
+        typeof body.kdfSalt !== 'string' ||
+        typeof body.keyCheck !== 'string' ||
+        typeof body.kdfIterations !== 'number' ||
+        !Number.isInteger(body.kdfIterations) ||
+        body.kdfIterations < 600_000 ||
+        body.kdfIterations > 5_000_000
+      ) {
+        throw new HttpRouteError(
+          400,
+          'kdfSalt, kdfIterations (600000-5000000), and keyCheck are required when enabling E2EE',
+        );
       }
+      const saltBytes = tryDecodeBase64(body.kdfSalt);
+      const keyCheckBytes = tryDecodeBase64(body.keyCheck);
+      if (
+        !saltBytes ||
+        saltBytes.length < 16 ||
+        saltBytes.length > MAX_E2EE_FIELD_BYTES ||
+        !keyCheckBytes ||
+        keyCheckBytes.length === 0 ||
+        keyCheckBytes.length > MAX_E2EE_FIELD_BYTES
+      ) {
+        throw new HttpRouteError(
+          400,
+          'kdfSalt must decode to at least 16 bytes and keyCheck must be non-empty valid base64',
+        );
+      }
+      kdfSalt = body.kdfSalt;
+      kdfIterations = body.kdfIterations;
+      keyCheck = body.keyCheck;
     }
 
     await deps.db.transaction(async (tx) => {
-      const existing = await tx.query<{ e2ee_enabled: boolean }>(
-        `SELECT e2ee_enabled
+      const existing = await tx.query<{
+        e2ee_enabled: boolean;
+        kdf_salt: string | null;
+        kdf_iterations: number | null;
+        key_check: string | null;
+      }>(
+        `SELECT e2ee_enabled, kdf_salt, kdf_iterations, key_check
          FROM edge_vaults
          WHERE vault_id = $1 AND user_id = $2
          FOR UPDATE`,
@@ -568,6 +667,16 @@ export function createEdgeApp(deps: EdgeAppDeps): Hono {
       }
       if (row.e2ee_enabled && !enabled) {
         throw new HttpRouteError(409, 'E2EE downgrade is not permitted');
+      }
+      if (row.e2ee_enabled && enabled) {
+        const sameIterations =
+          row.kdf_iterations !== null &&
+          row.kdf_iterations !== undefined &&
+          Number(row.kdf_iterations) === kdfIterations;
+        if (row.kdf_salt === kdfSalt && sameIterations && row.key_check === keyCheck) {
+          return;
+        }
+        throw new HttpRouteError(409, 'Encryption is already on for this vault');
       }
 
       await tx.query(
@@ -667,18 +776,10 @@ export function createEdgeApp(deps: EdgeAppDeps): Hono {
       };
     });
 
-    let latestSeq: number;
-    if (hasMore && updates.length > 0) {
-      latestSeq = updates[updates.length - 1]?.seq ?? sinceSeq;
-    } else {
-      const maxRows = await deps.db.query<{ latest_seq: unknown }>(
-        `SELECT COALESCE(MAX(seq), 0) AS latest_seq
-         FROM note_updates
-         WHERE user_id = $1`,
-        [auth.userId],
-      );
-      latestSeq = Number(maxRows[0]?.latest_seq ?? 0);
-    }
+    // Derive latestSeq from the same read as the returned rows: an edit committed
+    // between two separate reads would otherwise advance latestSeq and be skipped forever.
+    const latestSeq =
+      updates.length > 0 ? (updates[updates.length - 1]?.seq ?? sinceSeq) : sinceSeq;
 
     return c.json({
       updates,
@@ -746,10 +847,14 @@ export function createEdgeApp(deps: EdgeAppDeps): Hono {
         `SELECT e2ee_enabled
          FROM edge_vaults
          WHERE vault_id = $1 AND user_id = $2
-         LIMIT 1`,
+         FOR UPDATE`,
         [auth.vaultId, auth.userId],
       );
-      const e2eeEnabled = Boolean(vaultRows[0]?.e2ee_enabled);
+      const vaultRow = vaultRows[0];
+      if (!vaultRow) {
+        throw new HttpRouteError(404, 'Vault not found');
+      }
+      const e2eeEnabled = Boolean(vaultRow.e2ee_enabled);
 
       if (e2eeEnabled) {
         for (const delta of updates) {
@@ -764,16 +869,137 @@ export function createEdgeApp(deps: EdgeAppDeps): Hono {
         }
       }
 
+      // Keyed by lower-case id, because Postgres treats both spellings as one UUID.
+      const rejectedMap = new Map<
+        string,
+        { noteId: string; reason: 'invalid' | 'unknown_note' }
+      >();
+      const reject = (noteId: string, reason: 'invalid' | 'unknown_note'): void => {
+        rejectedMap.set(noteId.toLowerCase(), { noteId, reason });
+      };
+      const isRejected = (noteId: string): boolean => rejectedMap.has(noteId.toLowerCase());
+
       for (const entry of registry) {
-        const plain = entry.plainIndex ?? null;
-        const title = plain ? plain.title : null;
-        const tags = plain ? plain.tags : [];
-        const pinned = plain ? plain.pinned : null;
-        const archived = plain ? plain.archived : null;
+        const validId = isUuid(entry.id) && !hasNullByte(entry.id);
+        const validDaily =
+          entry.dailyDate === undefined ||
+          entry.dailyDate === null ||
+          isRealIsoDate(entry.dailyDate);
+        const validDeleted = parseOptionalDate(entry.deletedAt).ok;
+        const validPlain =
+          entry.plainIndex === undefined ||
+          entry.plainIndex === null ||
+          isValidPlainIndex(entry.plainIndex);
+
+        if (!validId || !validDaily || !validDeleted || !validPlain) {
+          reject(entry.id, 'invalid');
+        }
+      }
+
+      for (const delta of updates) {
+        const validNoteId = isUuid(delta.noteId) && !hasNullByte(delta.noteId);
+        const validUpdateId = isUuid(delta.clientUpdateId) && !hasNullByte(delta.clientUpdateId);
+        const validClientId = !hasNullByte(delta.clientId);
+        const validCreatedAt =
+          delta.createdAt === undefined ||
+          (typeof delta.createdAt === 'string' && !hasNullByte(delta.createdAt));
+        const validPayload =
+          !hasNullByte(delta.payloadB64) && tryDecodeBase64(delta.payloadB64) !== null;
+
+        if (!validNoteId || !validUpdateId || !validClientId || !validCreatedAt || !validPayload) {
+          reject(delta.noteId, 'invalid');
+        }
+      }
+
+      const validRegistry = registry.filter((entry) => !isRejected(entry.id));
+      const validUpdates = updates.filter((delta) => !isRejected(delta.noteId));
+
+      // De-duplicate registry entries by id (last one wins) for ON CONFLICT DO UPDATE.
+      const regById = new Map<string, PushRegistryInput>();
+      for (const entry of validRegistry) {
+        regById.set(entry.id.toLowerCase(), entry);
+      }
+      const dedupedRegistry = Array.from(regById.values());
+
+      if (dedupedRegistry.length > 0) {
+        const distinctDailyDates = [
+          ...new Set(
+            dedupedRegistry
+              .map((e) => e.dailyDate)
+              .filter((d): d is string => typeof d === 'string'),
+          ),
+        ];
+
+        const dateOwnerInDb = new Map<string, string>();
+        if (distinctDailyDates.length > 0) {
+          const dateRows = await tx.query<{ id: string; daily_date: unknown }>(
+            `SELECT id, daily_date
+             FROM notes
+             WHERE user_id = $1 AND daily_date = ANY($2::date[])`,
+            [auth.userId, distinctDailyDates],
+          );
+          for (const row of dateRows) {
+            const d = toDateOnly(row.daily_date);
+            if (d) {
+              dateOwnerInDb.set(d, row.id.toLowerCase());
+            }
+          }
+        }
+
+        const claimedDatesInPush = new Map<string, string>();
+        const registryPayload = dedupedRegistry.map((entry) => {
+          let resolvedDailyDate: string | null = null;
+          if (entry.dailyDate) {
+            const dbOwner = dateOwnerInDb.get(entry.dailyDate);
+            const pushOwner = claimedDatesInPush.get(entry.dailyDate);
+            if (
+              (dbOwner === undefined || dbOwner === entry.id.toLowerCase()) &&
+              (pushOwner === undefined || pushOwner === entry.id)
+            ) {
+              resolvedDailyDate = entry.dailyDate;
+              claimedDatesInPush.set(entry.dailyDate, entry.id);
+            }
+          }
+          const plain = entry.plainIndex ?? null;
+          const parsedDeletedAt = parseOptionalDate(entry.deletedAt);
+          return {
+            id: entry.id,
+            kind: entry.kind,
+            daily_date: resolvedDailyDate,
+            title: plain ? plain.title : null,
+            tags: plain ? plain.tags : [],
+            pinned: plain ? plain.pinned : null,
+            archived: plain ? plain.archived : null,
+            deleted_at: parsedDeletedAt.ok ? parsedDeletedAt.value : null,
+          };
+        });
 
         const upserted = await tx.query<{ id: string }>(
           `INSERT INTO notes (id, user_id, kind, daily_date, title, tags, pinned, archived, deleted_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
+           SELECT
+             r.id,
+             $2,
+             r.kind,
+             r.daily_date,
+             r.title,
+             COALESCE(
+               (SELECT array_agg(t) FROM jsonb_array_elements_text(r.tags) AS t),
+               '{}'::text[]
+             ),
+             r.pinned,
+             r.archived,
+             r.deleted_at,
+             NOW()
+           FROM jsonb_to_recordset($1::text::jsonb) AS r(
+             id uuid,
+             kind text,
+             daily_date date,
+             title text,
+             tags jsonb,
+             pinned boolean,
+             archived boolean,
+             deleted_at timestamptz
+           )
            ON CONFLICT (id) DO UPDATE SET
              kind = EXCLUDED.kind,
              daily_date = EXCLUDED.daily_date,
@@ -785,90 +1011,143 @@ export function createEdgeApp(deps: EdgeAppDeps): Hono {
              updated_at = NOW()
            WHERE notes.user_id = EXCLUDED.user_id
            RETURNING id`,
-          [
-            entry.id,
-            auth.userId,
-            entry.kind,
-            entry.dailyDate ?? null,
-            title,
-            tags,
-            pinned,
-            archived,
-            entry.deletedAt,
-          ],
+          [JSON.stringify(registryPayload), auth.userId],
         );
 
-        if (upserted.length === 0) {
+        if (upserted.length !== registryPayload.length) {
           throw new HttpRouteError(403, 'Forbidden note ownership conflict');
         }
       }
 
-      const distinctNoteIds = [...new Set(updates.map((u) => u.noteId))];
+      const distinctNoteIds = [...new Set(validUpdates.map((u) => u.noteId))];
+      const ownedNoteIds = new Set<string>();
       if (distinctNoteIds.length > 0) {
-        const ownedRows = await tx.query<{ id: string }>(
-          `SELECT id
+        const noteRows = await tx.query<{ id: string; user_id: string }>(
+          `SELECT id, user_id
            FROM notes
-           WHERE id = ANY($1::uuid[]) AND user_id = $2`,
-          [distinctNoteIds, auth.userId],
+           WHERE id = ANY($1::uuid[])`,
+          [distinctNoteIds],
         );
-        if (ownedRows.length !== distinctNoteIds.length) {
-          throw new HttpRouteError(403, 'Forbidden or missing note in updates');
+        for (const row of noteRows) {
+          if (row.user_id !== auth.userId) {
+            throw new HttpRouteError(403, 'Forbidden or missing note in updates');
+          }
+          ownedNoteIds.add(row.id.toLowerCase());
+        }
+        for (const noteId of distinctNoteIds) {
+          if (!ownedNoteIds.has(noteId.toLowerCase()) && !isRejected(noteId)) {
+            reject(noteId, 'unknown_note');
+          }
         }
       }
 
+      const acceptedUpdates = validUpdates.filter((u) => ownedNoteIds.has(u.noteId.toLowerCase()));
       const ackIds: string[] = [];
-      for (const delta of updates) {
-        let payloadBytes: Uint8Array;
-        try {
-          payloadBytes = base64ToBytes(delta.payloadB64);
-        } catch {
-          throw new HttpRouteError(400, 'Invalid payloadB64');
-        }
 
-        const inserted = await tx.query<{ seq: unknown }>(
+      if (acceptedUpdates.length > 0) {
+        const updatesPayload = acceptedUpdates.map((delta, pos) => ({
+          pos,
+          client_update_id: delta.clientUpdateId,
+          note_id: delta.noteId,
+          client_id: delta.clientId,
+          payload_b64: delta.payloadB64,
+          encrypted: delta.encrypted,
+          is_snapshot: Boolean(delta.isSnapshot),
+        }));
+
+        const insertedRows = await tx.query<{
+          client_update_id: string;
+          note_id: string;
+          seq: unknown;
+        }>(
           `INSERT INTO note_updates (client_update_id, note_id, user_id, client_id, payload, encrypted, is_snapshot)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           SELECT
+             u.client_update_id,
+             u.note_id,
+             $2,
+             u.client_id,
+             decode(u.payload_b64, 'base64'),
+             u.encrypted,
+             u.is_snapshot
+           FROM jsonb_to_recordset($1::text::jsonb) AS u(
+             pos integer,
+             client_update_id uuid,
+             note_id uuid,
+             client_id text,
+             payload_b64 text,
+             encrypted boolean,
+             is_snapshot boolean
+           )
+           ORDER BY u.pos ASC
            ON CONFLICT (client_update_id) DO NOTHING
-           RETURNING seq`,
-          [
-            delta.clientUpdateId,
-            delta.noteId,
-            auth.userId,
-            delta.clientId,
-            payloadBytes,
-            delta.encrypted,
-            Boolean(delta.isSnapshot),
-          ],
+           RETURNING client_update_id, note_id, seq`,
+          [JSON.stringify(updatesPayload), auth.userId],
         );
 
-        let newSeq: number | undefined;
-        if (inserted[0]) {
-          newSeq = Number(inserted[0].seq);
-          ackIds.push(delta.clientUpdateId);
-        } else {
-          const existing = await tx.query<{ user_id: string }>(
-            `SELECT user_id
+        const insertedMap = new Map<string, { noteId: string; seq: number }>();
+        for (const row of insertedRows) {
+          insertedMap.set(row.client_update_id.toLowerCase(), {
+            noteId: row.note_id,
+            seq: Number(row.seq),
+          });
+        }
+
+        const skippedUpdateIds = [
+          ...new Set(
+            acceptedUpdates
+              .map((u) => u.clientUpdateId)
+              .filter((id) => !insertedMap.has(id.toLowerCase())),
+          ),
+        ];
+
+        if (skippedUpdateIds.length > 0) {
+          const existingRows = await tx.query<{ client_update_id: string; user_id: string }>(
+            `SELECT client_update_id, user_id
              FROM note_updates
-             WHERE client_update_id = $1
-             LIMIT 1`,
-            [delta.clientUpdateId],
+             WHERE client_update_id = ANY($1::uuid[])`,
+            [skippedUpdateIds],
           );
-          if (existing[0] && existing[0].user_id !== auth.userId) {
-            throw new HttpRouteError(403, 'Forbidden clientUpdateId conflict');
+          for (const row of existingRows) {
+            if (row.user_id !== auth.userId) {
+              throw new HttpRouteError(403, 'Forbidden clientUpdateId conflict');
+            }
           }
+        }
+
+        for (const delta of acceptedUpdates) {
           ackIds.push(delta.clientUpdateId);
         }
 
-        if (
-          delta.isSnapshot &&
-          delta.compactUpToSeq !== undefined &&
-          Number.isInteger(delta.compactUpToSeq) &&
-          newSeq !== undefined
-        ) {
+        const compactions: Array<{ note_id: string; compact_up_to_seq: number; new_seq: number }> = [];
+        for (const delta of acceptedUpdates) {
+          const ins = insertedMap.get(delta.clientUpdateId.toLowerCase());
+          if (
+            ins &&
+            delta.isSnapshot &&
+            delta.compactUpToSeq !== undefined &&
+            Number.isSafeInteger(delta.compactUpToSeq)
+          ) {
+            compactions.push({
+              note_id: delta.noteId,
+              compact_up_to_seq: delta.compactUpToSeq,
+              new_seq: ins.seq,
+            });
+          }
+        }
+
+        if (compactions.length > 0) {
           await tx.query(
-            `DELETE FROM note_updates
-             WHERE user_id = $1 AND note_id = $2 AND seq <= $3 AND seq < $4`,
-            [auth.userId, delta.noteId, delta.compactUpToSeq, newSeq],
+            `DELETE FROM note_updates AS nu
+             USING jsonb_to_recordset($1::text::jsonb) AS c(
+               note_id uuid,
+               compact_up_to_seq bigint,
+               new_seq bigint
+             )
+             WHERE nu.user_id = $2
+               AND nu.note_id = c.note_id
+               AND nu.seq <= c.compact_up_to_seq
+               AND nu.seq < c.new_seq`,
+            [JSON.stringify(compactions), auth.userId],
           );
         }
       }
@@ -880,8 +1159,9 @@ export function createEdgeApp(deps: EdgeAppDeps): Hono {
         [auth.userId],
       );
       const latestSeq = Number(maxRows[0]?.latest_seq ?? 0);
+      const rejected = [...rejectedMap.values()];
 
-      return { ackIds, latestSeq };
+      return { ackIds, latestSeq, rejected };
     });
 
     return c.json(result);

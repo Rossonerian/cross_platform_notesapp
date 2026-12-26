@@ -856,6 +856,9 @@ describe('SupabaseAdapter', () => {
           autoRefreshToken: true,
           detectSessionInUrl: false,
         },
+        global: {
+          fetch: expect.any(Function),
+        },
       });
       await expect(adapter.pull(0)).rejects.toThrow(/not signed in/i);
       expect(setItemSpy).not.toHaveBeenCalled();

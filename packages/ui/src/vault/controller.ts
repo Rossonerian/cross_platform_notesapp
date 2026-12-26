@@ -46,6 +46,7 @@ const SYNC_CONFIG_KV_KEY = 'syncConfig';
 const LAST_SYNC_AT_KV_KEY = 'lastSyncAt';
 const SYNC_CURSOR_KV_KEY = 'sync:cursor';
 const SYNC_E2EE_META_KV_KEY = 'sync:e2ee:meta';
+const SYNC_E2EE_PENDING_KV_KEY = 'sync:e2ee:pending';
 const SYNC_OUTBOX_KV_KEY = 'sync:outbox:v1';
 const SYNC_NOTE_COUNTS_KV_KEY = 'sync:note-update-counts';
 const SYNC_NEEDS_FULL_ENQUEUE_KV_KEY = 'sync:needsFullEnqueue';
@@ -228,6 +229,11 @@ export class VaultController {
       await this.store.kv.set(SEEDED_ONCE_KV_KEY, 'true');
     }
 
+    // Known before anything is saved, so readable tasks never reach the home screen widget
+    if (hasSyncConfig) {
+      await this.syncEngine.hydrateE2eeState();
+    }
+
     // 4. Open / initialize Today
     const todayDate = this.getTodayDate();
     const todayId = dailyNoteId(this.vaultId, todayDate);
@@ -255,12 +261,10 @@ export class VaultController {
     // 7. Restore configured sync adapter and trigger initial sync when online & unlocked
     if (hasSyncConfig && rawSyncConfig !== null) {
       await this.restoreSyncAdapter(rawSyncConfig);
-      if (this.syncConfig && this.isOnline() && this.syncEngine.isUnlocked()) {
-        try {
-          await this.syncNow();
-        } catch {
-          // SyncEngine records error status and notifies subscribers
-        }
+      if (this.syncConfig && this.isOnline()) {
+        void this.syncNow().catch(() => {
+          // The engine reports the error
+        });
       }
     }
   }
@@ -1038,6 +1042,9 @@ export class VaultController {
   }
 
   async disconnectSync(): Promise<void> {
+    // Stop first: a running sync must not write its state back after it is cleared below.
+    this.syncEngine.dispose();
+
     if (this.edgeAdapter && this.syncConfig?.provider === 'edge' && this.syncConfig.deviceId) {
       try {
         await this.edgeAdapter.revokeDevice(this.syncConfig.deviceId);
@@ -1075,11 +1082,11 @@ export class VaultController {
     await this.store.kv.set(SYNC_CONFIG_KV_KEY, '');
     await this.store.kv.set(SYNC_CURSOR_KV_KEY, '');
     await this.store.kv.set(SYNC_E2EE_META_KV_KEY, '');
+    await this.store.kv.set(SYNC_E2EE_PENDING_KV_KEY, '');
     await this.store.kv.set(SYNC_OUTBOX_KV_KEY, '');
     await this.store.kv.set(SYNC_NOTE_COUNTS_KV_KEY, '');
     await this.store.kv.set(SYNC_NEEDS_FULL_ENQUEUE_KV_KEY, '');
 
-    this.syncEngine.dispose();
     this.syncConfig = null;
     this.edgeAdapter = null;
     this.supabaseAdapter = null;
@@ -1535,6 +1542,9 @@ export class VaultController {
   }
 
   private async applyRemoteUpdate(noteId: string, bytes: Uint8Array): Promise<void> {
+    if (this.disposed) {
+      throw new Error('Vault is closed');
+    }
     const openDoc = this.openDocs.get(noteId);
     if (openDoc) {
       Y.applyUpdate(openDoc, bytes, 'remote');

@@ -1,6 +1,8 @@
 import {
   MemoryDocStore,
+  bytesToBase64,
   dailyNoteId,
+  encodeDoc,
   getBody,
   getDocMeta,
   type E2eeMeta,
@@ -8,6 +10,7 @@ import {
   type NoteRegistryEntry,
   type SyncDelta,
 } from '@pebble/core';
+import * as Y from 'yjs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
@@ -500,5 +503,219 @@ describe('UI Sync & E2EE integration tests', () => {
 
     unsubscribe();
     await controller.dispose();
+  });
+
+  it('init() does not await first sync when fetchImpl hangs and keeps local notes readable', async () => {
+    const store = new MemoryDocStore();
+    const { bridge, secureMap } = createTrackedBridge(store);
+    const now = () => new Date('2026-12-14T10:00:00.000Z');
+
+    // Seed a local note and a stored edge syncConfig
+    const seedController = new VaultController(store, bridge, now);
+    await seedController.init();
+    const noteId = await seedController.createNote('note', 'Offline Readable Note');
+    await seedController.flush();
+    await seedController.dispose();
+
+    await store.kv.set(
+      'syncConfig',
+      JSON.stringify({ provider: 'edge', url: 'https://sync.example.test', deviceId: 'dev-1' }),
+    );
+    secureMap.set('sync:edge:token', 'tok-1');
+
+    const hangingFetch: typeof fetch = () => new Promise<Response>(() => {});
+    const controller = new VaultController(store, bridge, now, {
+      fetchImpl: hangingFetch,
+      syncDebounceMs: 10,
+    });
+
+    await controller.init();
+    expect(controller.getIndex()[noteId]?.title).toBe('Offline Readable Note');
+    const doc = await controller.openNote(noteId);
+    expect(getBody(doc)).toContain('# Offline Readable Note');
+
+    await controller.dispose();
+  });
+
+  it('init() still triggers first sync in background when server is reachable', async () => {
+    const { state, fetchImpl } = createMockEdgeServer('bootstrap-secret-8');
+    const now = () => new Date('2026-12-14T10:00:00.000Z');
+
+    // Device 1 pushes a note to the mock server
+    const store1 = new MemoryDocStore();
+    const { bridge: bridge1 } = createTrackedBridge(store1);
+    const dev1 = new VaultController(store1, bridge1, now, { fetchImpl, syncDebounceMs: 10 });
+    await dev1.init();
+    const remoteNoteId = await dev1.createNote('note', 'Synced After Init');
+    await dev1.flush();
+    await dev1.bootstrapEdge('https://sync.example.test', 'bootstrap-secret-8', 'Laptop');
+    const { code } = await dev1.createEdgePairingCode();
+    await dev1.dispose();
+
+    // Device 2 pairs, then restarts from stored syncConfig
+    const store2 = new MemoryDocStore();
+    const { bridge: bridge2 } = createTrackedBridge(store2);
+    const dev2 = new VaultController(store2, bridge2, now, { fetchImpl, syncDebounceMs: 10 });
+    await dev2.init();
+    await dev2.pairEdge('https://sync.example.test', code, 'Phone');
+    await dev2.dispose();
+
+    // Add another note on server after dev2 disposed
+    const store1b = new MemoryDocStore();
+    const { bridge: bridge1b } = createTrackedBridge(store1b);
+    const dev1b = new VaultController(store1b, bridge1b, now, { fetchImpl, syncDebounceMs: 10 });
+    await dev1b.init();
+    await dev1b.bootstrapEdge('https://sync.example.test', 'bootstrap-secret-8', 'Laptop 2');
+    const secondNoteId = await dev1b.createNote('note', 'Arrived After Restart');
+    await dev1b.flush();
+    await dev1b.syncNow();
+    await dev1b.dispose();
+
+    expect(state.updates.some((u) => u.noteId === remoteNoteId)).toBe(true);
+    expect(state.updates.some((u) => u.noteId === secondNoteId)).toBe(true);
+
+    // Reopen Device 2 with stored syncConfig
+    const restarted = new VaultController(store2, bridge2, now, { fetchImpl, syncDebounceMs: 10 });
+    await restarted.init();
+
+    if (restarted.getSyncSnapshot().status !== 'synced') {
+      await new Promise<void>((resolve, reject) => {
+        const unsub = restarted.subscribeSyncStatus((snap) => {
+          if (snap.status === 'synced') {
+            unsub();
+            resolve();
+          } else if (snap.status === 'error') {
+            unsub();
+            reject(new Error(snap.error ?? 'Sync failed'));
+          }
+        });
+      });
+    }
+
+    expect(restarted.getIndex()[remoteNoteId]?.title).toBe('Synced After Init');
+    expect(restarted.getIndex()[secondNoteId]?.title).toBe('Arrived After Restart');
+    await restarted.dispose();
+  });
+
+  it('init() never sends readable tasks to the widget while encryption is on', async () => {
+    const store = new MemoryDocStore();
+    const { bridge, secureMap } = createTrackedBridge(store);
+    const now = () => new Date('2026-12-14T10:00:00.000Z');
+    await store.kv.set(
+      'syncConfig',
+      JSON.stringify({ provider: 'edge', url: 'https://sync.example.test', deviceId: 'dev-1' }),
+    );
+    await store.kv.set(
+      'sync:e2ee:meta',
+      JSON.stringify({ enabled: true, kdfSalt: 'c2FsdA==', kdfIterations: 600000, keyCheck: 'eA==' }),
+    );
+    secureMap.set('sync:edge:token', 'tok-1');
+    const publish = vi.spyOn(bridge, 'publishWidgetSnapshot');
+
+    const controller = new VaultController(store, bridge, now, {
+      fetchImpl: () => new Promise<Response>(() => {}),
+      syncDebounceMs: 10,
+    });
+    await controller.init();
+
+    expect(publish).toHaveBeenCalled();
+    for (const [snapshot] of publish.mock.calls) {
+      expect(snapshot).toMatchObject({ tasks: [], encrypted: true });
+    }
+    await controller.dispose();
+  });
+
+  it('disconnectSync clears sync:e2ee:pending KV key', async () => {
+    const { fetchImpl } = createMockEdgeServer('bootstrap-secret-9');
+    const now = () => new Date('2026-12-14T10:00:00.000Z');
+    const store = new MemoryDocStore();
+    const { bridge } = createTrackedBridge(store);
+    const controller = new VaultController(store, bridge, now, { fetchImpl, syncDebounceMs: 10 });
+    await controller.init();
+
+    await store.kv.set('sync:e2ee:pending', '1');
+    await controller.disconnectSync();
+
+    expect(await store.kv.get('sync:e2ee:pending')).toBe('');
+    await controller.dispose();
+  });
+
+  it('applyRemoteUpdate after dispose() throws Vault is closed and does not mutate store or cursor', async () => {
+    const store = new MemoryDocStore();
+    const { bridge, secureMap } = createTrackedBridge(store);
+    const now = () => new Date('2026-12-14T10:00:00.000Z');
+
+    await store.kv.set(
+      'syncConfig',
+      JSON.stringify({ provider: 'edge', url: 'https://sync.example.test', deviceId: 'dev-1' }),
+    );
+    secureMap.set('sync:edge:token', 'tok-1');
+
+    let resolvePull!: (res: Response) => void;
+    let markPullStarted!: () => void;
+    const pullInFlight = new Promise<void>((resolve) => {
+      markPullStarted = resolve;
+    });
+
+    const deferredFetch: typeof fetch = (input) => {
+      const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url = new URL(rawUrl);
+      if (url.pathname === '/v1/sync/pull') {
+        markPullStarted();
+        return new Promise<Response>((resolve) => {
+          resolvePull = resolve;
+        });
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            vaultId: 'vault-1',
+            e2ee: { enabled: false, kdfSalt: null, kdfIterations: null, keyCheck: null },
+          }),
+          { status: 200 },
+        ),
+      );
+    };
+
+    const controller = new VaultController(store, bridge, now, {
+      fetchImpl: deferredFetch,
+      syncDebounceMs: 10,
+    });
+
+    await controller.init();
+    await pullInFlight;
+    await controller.dispose();
+
+    const remoteDoc = new Y.Doc();
+    remoteDoc.getMap('meta').set('kind', 'note');
+    remoteDoc.getText('body').insert(0, '# Should not apply');
+    const payloadB64 = bytesToBase64(encodeDoc(remoteDoc));
+    remoteDoc.destroy();
+
+    resolvePull(
+      new Response(
+        JSON.stringify({
+          updates: [
+            {
+              seq: 42,
+              clientUpdateId: 'u-after-dispose',
+              noteId: 'note-after-dispose',
+              clientId: 'other',
+              payloadB64,
+              encrypted: false,
+              createdAt: '2026-12-14T10:00:00.000Z',
+            },
+          ],
+          registry: [],
+          latestSeq: 42,
+          hasMore: false,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(await store.loadUpdates('note-after-dispose')).toEqual([]);
+    expect(await store.kv.get('sync:cursor')).toBeNull();
   });
 });

@@ -3,6 +3,7 @@ import type { DocStore } from '../store/docstore';
 import { base64ToBytes, bytesToBase64 } from './codec';
 
 const OUTBOX_KV_KEY = 'sync:outbox:v1';
+export const NEEDS_FULL_ENQUEUE_KV_KEY = 'sync:needsFullEnqueue';
 
 type OutboxState = Record<string, string[]>;
 
@@ -45,20 +46,46 @@ export class SyncOutbox {
     let result: CollapsedOutboxItem[] = [];
     await this.serialized(async () => {
       const state = await this.readCombinedState();
-      result = Object.entries(state)
-        .filter(([, items]) => items.length > 0)
-        .map(([noteId, items]) => {
-          const decoded = items.map((b64) => base64ToBytes(b64));
+      const items: CollapsedOutboxItem[] = [];
+      const badNoteIds: string[] = [];
+
+      for (const [noteId, entries] of Object.entries(state)) {
+        if (entries.length === 0) {
+          continue;
+        }
+        try {
+          const decoded = entries.map((b64) => base64ToBytes(b64));
           const merged =
             decoded.length === 1
               ? (decoded[0] ?? new Uint8Array(0))
               : Y.mergeUpdates(decoded);
-          return {
+          items.push({
             noteId,
             update: merged,
-            count: items.length,
-          };
-        });
+            count: entries.length,
+          });
+        } catch {
+          badNoteIds.push(noteId);
+        }
+      }
+
+      if (badNoteIds.length > 0) {
+        await this.markNeedsFullEnqueue();
+        const stored = await this.readState();
+        let changed = false;
+        for (const noteId of badNoteIds) {
+          if (noteId in stored) {
+            delete stored[noteId];
+            changed = true;
+          }
+          this.pending.delete(noteId);
+        }
+        if (changed) {
+          await this.writeState(stored);
+        }
+      }
+
+      result = items;
     });
     return result;
   }
@@ -154,26 +181,48 @@ export class SyncOutbox {
     return next;
   }
 
+  private async markNeedsFullEnqueue(): Promise<void> {
+    await this.store.kv.set(NEEDS_FULL_ENQUEUE_KV_KEY, '1');
+  }
+
   private async readState(): Promise<OutboxState> {
     const raw = await this.store.kv.get(OUTBOX_KV_KEY);
     if (!raw) {
       return {};
     }
+    let parsed: unknown;
     try {
-      const parsed = JSON.parse(raw) as unknown;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return {};
-      }
-      const out: OutboxState = {};
-      for (const [k, v] of Object.entries(parsed)) {
-        if (Array.isArray(v)) {
-          out[k] = v.filter((item): item is string => typeof item === 'string');
-        }
-      }
-      return out;
+      parsed = JSON.parse(raw) as unknown;
     } catch {
+      await this.markNeedsFullEnqueue();
+      await this.writeState({});
       return {};
     }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      await this.markNeedsFullEnqueue();
+      await this.writeState({});
+      return {};
+    }
+    const out: OutboxState = {};
+    let damaged = false;
+    for (const [k, v] of Object.entries(parsed)) {
+      if (!Array.isArray(v)) {
+        damaged = true;
+        continue;
+      }
+      const strings = v.filter((item): item is string => typeof item === 'string');
+      if (strings.length !== v.length) {
+        damaged = true;
+      }
+      if (strings.length > 0) {
+        out[k] = strings;
+      }
+    }
+    if (damaged) {
+      await this.markNeedsFullEnqueue();
+      await this.writeState(out);
+    }
+    return out;
   }
 
   private async writeState(state: OutboxState): Promise<void> {
