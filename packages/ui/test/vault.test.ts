@@ -516,7 +516,14 @@ describe('VaultController unit & integration tests', () => {
       { fetchImpl: offlineFetch },
     );
     await controllerWithConfig.init();
-    expect(await storeWithConfig.kv.get('sync:outbox:v1')).toBe(preservedOutbox);
+    // Kept as it was; the new Today note is queued next to it.
+    const outbox = JSON.parse((await storeWithConfig.kv.get('sync:outbox:v1')) ?? '{}') as Record<
+      string,
+      string[]
+    >;
+    const todayId = controllerWithConfig.getTodayNoteId();
+    expect(outbox['queued-note']).toEqual(['AQ==']);
+    expect(Object.keys(outbox).sort()).toEqual(['queued-note', todayId].sort());
     await controllerWithConfig.dispose();
   });
 

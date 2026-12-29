@@ -13,6 +13,8 @@ export interface NoteEditorProps {
   ariaLabel: string;
   variant?: 'today' | 'note';
   embedded?: boolean;
+  /** Put the cursor in the editor when it opens an empty note. */
+  focusIfEmpty?: boolean;
   onOpenLink: (target: string) => void;
   onClickTag?: (tag: string) => void;
 }
@@ -102,6 +104,7 @@ export function NoteEditor({
   ariaLabel,
   variant = 'today',
   embedded = false,
+  focusIfEmpty = false,
   onOpenLink,
   onClickTag,
 }: NoteEditorProps) {
@@ -112,13 +115,15 @@ export function NoteEditor({
   const ariaLabelRef = useRef(ariaLabel);
   const onOpenLinkRef = useRef(onOpenLink);
   const onClickTagRef = useRef(onClickTag);
+  const focusIfEmptyRef = useRef(focusIfEmpty);
   const isCompact = useCompactViewport();
 
   useEffect(() => {
     onOpenLinkRef.current = onOpenLink;
     onClickTagRef.current = onClickTag;
     ariaLabelRef.current = ariaLabel;
-  }, [onOpenLink, onClickTag, ariaLabel]);
+    focusIfEmptyRef.current = focusIfEmpty;
+  }, [onOpenLink, onClickTag, ariaLabel, focusIfEmpty]);
 
   useEffect(() => {
     const parent = containerRef.current;
@@ -149,6 +154,9 @@ export function NoteEditor({
       parent,
     });
     viewRef.current = view;
+    if (focusIfEmptyRef.current && yText.length === 0) {
+      view.focus();
+    }
 
     return () => {
       viewRef.current = null;

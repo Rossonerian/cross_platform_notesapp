@@ -95,10 +95,29 @@ pub fn validate_shortcut(accel: &str) -> Result<(), String> {
 }
 
 fn focus_main_window(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    let _ = app.show();
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+    }
+}
+
+/// The red close button hides the window, so the menu bar icon and the capture shortcut keep working.
+#[cfg(target_os = "macos")]
+fn hide_on_close(window: &tauri::Window, event: &tauri::WindowEvent) {
+    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        api.prevent_close();
+        // Hiding only the window would leave an empty full-screen Space behind.
+        let hidden = if window.is_fullscreen().unwrap_or(false) {
+            window.app_handle().hide()
+        } else {
+            window.hide()
+        };
+        if let Err(err) = hidden {
+            eprintln!("failed to hide the window on close: {err}");
+        }
     }
 }
 
@@ -320,8 +339,22 @@ pub fn run() {
             take_pending_quick_capture,
         ]);
 
-    if let Err(err) = builder.run(tauri::generate_context!()) {
-        eprintln!("error while running Pebble desktop application: {err}");
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_window_event(hide_on_close);
+
+    match builder.build(tauri::generate_context!()) {
+        Ok(app) => app.run(|_app, _event| {
+            // Clicking the Dock icon brings a closed window back.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } = _event
+            {
+                focus_main_window(_app);
+            }
+        }),
+        Err(err) => eprintln!("error while running Pebble desktop application: {err}"),
     }
 }
 

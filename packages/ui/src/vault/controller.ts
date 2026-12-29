@@ -55,7 +55,14 @@ const EDGE_DEVICE_ID_SECURE_KEY = 'sync:edge:deviceId';
 const E2EE_KEY_SECURE_KEY = 'sync:e2ee:key';
 const SUPABASE_KEYS_KV_KEY = 'sync:supabase:keys';
 
+/** Changes that do not count as the user editing the note. */
 const IGNORED_ORIGINS = new Set(['load', 'init', 'import', 'seed', 'remote', 'meta-ts']);
+/**
+ * Changes not queued for sync one by one: already stored or received, or queued as a whole note.
+ * Anything else this device writes must be sent, even bookkeeping. Yjs holds back every later
+ * edit from a device until it has the earlier ones, so one unsent change hides all that follow.
+ */
+const UNSENT_ORIGINS = new Set(['load', 'import', 'seed', 'remote']);
 const DEBOUNCE_WRITE_MS = 500;
 const HYDRATION_BATCH_SIZE = 50;
 
@@ -234,6 +241,11 @@ export class VaultController {
       await this.syncEngine.hydrateE2eeState();
     }
 
+    // Restored before Today is prepared, so a new day, rollover and captures are queued for sync
+    if (hasSyncConfig && rawSyncConfig !== null) {
+      await this.restoreSyncAdapter(rawSyncConfig);
+    }
+
     // 4. Open / initialize Today
     const todayDate = this.getTodayDate();
     const todayId = dailyNoteId(this.vaultId, todayDate);
@@ -258,14 +270,11 @@ export class VaultController {
     // 6. Hydrate any knownDocIds missing from metaIndex in idle 50-doc batches
     this.scheduleIdleHydration();
 
-    // 7. Restore configured sync adapter and trigger initial sync when online & unlocked
-    if (hasSyncConfig && rawSyncConfig !== null) {
-      await this.restoreSyncAdapter(rawSyncConfig);
-      if (this.syncConfig && this.isOnline()) {
-        void this.syncNow().catch(() => {
-          // The engine reports the error
-        });
-      }
+    // 7. Trigger initial sync when online
+    if (this.syncConfig && this.isOnline()) {
+      void this.syncNow().catch(() => {
+        // The engine reports the error
+      });
     }
   }
 
@@ -1234,7 +1243,7 @@ export class VaultController {
     };
 
     const onDocUpdate = (update: Uint8Array, origin: unknown): void => {
-      if (typeof origin === 'string' && IGNORED_ORIGINS.has(origin)) {
+      if (typeof origin === 'string' && UNSENT_ORIGINS.has(origin)) {
         return;
       }
       void this.syncEngine.enqueueLocalUpdate(id, update).catch(() => {

@@ -220,6 +220,7 @@ export function CanvasView({
               ariaLabel={`Note editor for ${displayTitle}`}
               variant="note"
               embedded
+              focusIfEmpty
               onOpenLink={handleOpenLink}
               onClickTag={onSelectTag}
             />

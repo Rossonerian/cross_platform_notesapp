@@ -5,6 +5,7 @@ import {
   encodeDoc,
   getBody,
   getDocMeta,
+  getRollover,
   type E2eeMeta,
   type EdgeDeviceInfo,
   type NoteRegistryEntry,
@@ -595,6 +596,78 @@ describe('UI Sync & E2EE integration tests', () => {
     expect(restarted.getIndex()[remoteNoteId]?.title).toBe('Synced After Init');
     expect(restarted.getIndex()[secondNoteId]?.title).toBe('Arrived After Restart');
     await restarted.dispose();
+  });
+
+  it('delivers edits made after a pause in typing to the other device', async () => {
+    const { fetchImpl } = createMockEdgeServer('bootstrap-secret-9');
+    const now = () => new Date('2026-12-14T10:00:00.000Z');
+    const store1 = new MemoryDocStore();
+    const store2 = new MemoryDocStore();
+    const { bridge: bridge1 } = createTrackedBridge(store1);
+    const { bridge: bridge2 } = createTrackedBridge(store2);
+    const dev1 = new VaultController(store1, bridge1, now, { fetchImpl, syncDebounceMs: 10 });
+    const dev2 = new VaultController(store2, bridge2, now, { fetchImpl, syncDebounceMs: 10 });
+    await dev1.init();
+    await dev2.init();
+    await dev1.bootstrapEdge('https://sync.example.test', 'bootstrap-secret-9', 'Laptop');
+    const { code } = await dev1.createEdgePairingCode();
+    await dev2.pairEdge('https://sync.example.test', code, 'Phone');
+
+    const todayId = dailyNoteId(dev1.getVaultId(), '2026-12-14');
+    const body1 = (await dev1.openNote(todayId)).getText('body');
+    body1.insert(0, 'first');
+    // The pause: saving stamps updatedAt, which later edits build on.
+    await dev1.flush();
+    body1.insert(body1.length, ' second');
+    await dev1.flush();
+    await dev1.syncNow();
+    await dev2.syncNow();
+
+    expect(getBody(await dev2.openNote(todayId))).toBe('first second');
+
+    await dev1.dispose();
+    await dev2.dispose();
+  });
+
+  it('delivers a new day started while sync is already set up', async () => {
+    const { fetchImpl } = createMockEdgeServer('bootstrap-secret-10');
+    const day1 = () => new Date('2026-12-14T10:00:00.000Z');
+    const day2 = () => new Date('2026-12-15T10:00:00.000Z');
+    const store1 = new MemoryDocStore();
+    const store2 = new MemoryDocStore();
+    const { bridge: bridge1 } = createTrackedBridge(store1);
+    const { bridge: bridge2 } = createTrackedBridge(store2);
+    const dev1 = new VaultController(store1, bridge1, day1, { fetchImpl, syncDebounceMs: 10 });
+    const dev2 = new VaultController(store2, bridge2, day1, { fetchImpl, syncDebounceMs: 10 });
+    await dev1.init();
+    await dev2.init();
+    await dev1.bootstrapEdge('https://sync.example.test', 'bootstrap-secret-10', 'Laptop');
+    const { code } = await dev1.createEdgePairingCode();
+    await dev2.pairEdge('https://sync.example.test', code, 'Phone');
+    const firstId = dailyNoteId(dev1.getVaultId(), '2026-12-14');
+    (await dev1.openNote(firstId)).getText('body').insert(0, '- [ ] carry me');
+    await dev1.flush();
+    await dev1.syncNow();
+    await dev1.dispose();
+
+    const nextDay = new VaultController(store1, bridge1, day2, { fetchImpl, syncDebounceMs: 10 });
+    await nextDay.init();
+    const newId = dailyNoteId(nextDay.getVaultId(), '2026-12-15');
+    (await nextDay.openNote(newId)).getText('body').insert(0, 'new day text');
+    await nextDay.flush();
+    await nextDay.syncNow();
+    await nextDay.syncNow();
+    await dev2.syncNow();
+
+    const received = await dev2.openNote(newId);
+    expect(getBody(received)).toBe('new day text');
+    expect(getDocMeta(received)).toMatchObject({ kind: 'daily', dailyDate: '2026-12-15' });
+    expect(getRollover(received)).toEqual([
+      { sourceDate: '2026-12-14', markdown: '- [ ] carry me' },
+    ]);
+
+    await nextDay.dispose();
+    await dev2.dispose();
   });
 
   it('init() never sends readable tasks to the widget while encryption is on', async () => {

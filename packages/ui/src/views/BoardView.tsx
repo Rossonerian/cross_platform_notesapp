@@ -2,7 +2,6 @@ import type { NoteMeta } from '@pebble/core';
 import { useWindowVirtualizer } from '@tanstack/react-virtual';
 import {
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -182,10 +181,6 @@ export function BoardView({ onOpenNote, onCreateNote }: BoardViewProps) {
     scrollMargin,
     getItemKey: (i) => rows[i]?.map((n) => n.id).join(':') ?? i,
   });
-
-  useEffect(() => {
-    virtualizer.measure();
-  }, [virtualizer, columns, hasLead, scrollMargin]);
 
   const saveMeta = useCallback(
     (id: string, patch: Parameters<typeof vault.setNoteMeta>[1]) => {

@@ -83,6 +83,7 @@ export function App({ bridge, kv }: AppProps) {
   const [ready, setReady] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const [startAttempt, setStartAttempt] = useState(0);
+  const [viewKey, setViewKey] = useState(0);
   const [saveError, setSaveError] = useState(() => vault.getSaveError());
   const [firstLaunchAt, setFirstLaunchAt] = useState('');
   const [focusSyncSection, setFocusSyncSection] = useState(false);
@@ -473,6 +474,25 @@ export function App({ bridge, kv }: AppProps) {
     [setSelectedTag, setView],
   );
 
+  /**
+   * Joining another vault replaces daily and demo notes, so the open page is loaded again.
+   * Otherwise it keeps editing a note that was removed, and that text is lost.
+   */
+  const reloadPageAfter = useCallback(
+    async <T,>(joinVault: () => Promise<T>): Promise<T> => {
+      try {
+        return await joinVault();
+      } finally {
+        const { view: openView, activeNoteId: openId } = useUiStore.getState();
+        if (openView === 'canvas' && openId !== null && !vault.getIndex()[openId]) {
+          setView('today');
+        }
+        setViewKey((n) => n + 1);
+      }
+    },
+    [vault, setView],
+  );
+
   const handleSyncBadgeClick = useCallback(() => {
     if (syncStatus === 'idle' || syncStatus === 'synced' || syncStatus === 'offline') {
       void vault.syncNow().catch(() => {
@@ -599,9 +619,10 @@ export function App({ bridge, kv }: AppProps) {
             <div className="editor-body">Loading vault...</div>
           </div>
         ) : view === 'today' ? (
-          <TodayView onOpenNote={openNoteView} onSelectTag={handleSelectTag} />
+          <TodayView key={viewKey} onOpenNote={openNoteView} onSelectTag={handleSelectTag} />
         ) : view === 'canvas' && activeNoteId !== null ? (
           <CanvasView
+            key={viewKey}
             noteId={activeNoteId}
             onBack={() => goBack(vault.getIndex())}
             onOpenNote={openNoteView}
@@ -648,13 +669,15 @@ export function App({ bridge, kv }: AppProps) {
         e2eeUnlocked={syncSnapshot.e2eeUnlocked}
         onSyncNow={() => vault.syncNow()}
         onBootstrapEdge={(url, secret, deviceName) => vault.bootstrapEdge(url, secret, deviceName)}
-        onPairEdge={(url, code, deviceName) => vault.pairEdge(url, code, deviceName)}
+        onPairEdge={(url, code, deviceName) =>
+          reloadPageAfter(() => vault.pairEdge(url, code, deviceName))
+        }
         onCreateEdgePairingCode={() => vault.createEdgePairingCode()}
         onListEdgeDevices={() => vault.listEdgeDevices()}
         onRevokeEdgeDevice={(deviceId) => vault.revokeEdgeDevice(deviceId)}
         onSendSupabaseOtp={(url, anonKey, email) => vault.sendSupabaseOtp(url, anonKey, email)}
         onVerifySupabaseOtp={(url, anonKey, email, token) =>
-          vault.verifySupabaseOtp(url, anonKey, email, token)
+          reloadPageAfter(() => vault.verifySupabaseOtp(url, anonKey, email, token))
         }
         onEnableE2ee={(passphrase) => vault.enableE2ee(passphrase)}
         onUnlockE2ee={(passphrase) => vault.unlockE2ee(passphrase)}
