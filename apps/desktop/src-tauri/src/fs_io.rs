@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
-use std::fs;
-use std::io::Read;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 
@@ -281,6 +283,56 @@ pub fn collect_import_from_files(paths: &[PathBuf]) -> Result<Vec<ImportedFile>,
     Ok(out)
 }
 
+fn write_temp_and_sync(temp_path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(temp_path)?;
+    let res = (|| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    drop(file);
+    if let Err(err) = res {
+        let _ = fs::remove_file(temp_path);
+        return Err(err);
+    }
+    Ok(())
+}
+
+pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("export");
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_path = parent.join(format!(".{file_name}.tmp.{pid}.{nanos}.{seq}"));
+
+    write_temp_and_sync(&temp_path, bytes)?;
+    if let Err(err) = fs::rename(&temp_path, path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(err);
+    }
+
+    #[cfg(unix)]
+    if let Ok(dir) = fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
+
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn save_export_zip(
     window: tauri::Window,
@@ -306,7 +358,8 @@ pub async fn save_export_zip(
         let path = file_path
             .into_path()
             .map_err(|e| format!("invalid export path: {e}"))?;
-        fs::write(&path, &bytes).map_err(|e| format!("failed to write export zip: {e}"))?;
+        write_file_atomic(&path, &bytes)
+            .map_err(|e| format!("failed to write export zip: {e}"))?;
         Ok(true)
     })
     .await
@@ -425,5 +478,45 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn write_file_atomic_replaces_existing_without_leaving_temp_files() {
+        let dir = temp_test_dir("atomic-replace");
+        let target = dir.join("backup.zip");
+        fs::write(&target, b"old-backup").expect("write old backup");
+
+        write_file_atomic(&target, b"new-backup").expect("atomic write");
+        assert_eq!(fs::read(&target).expect("read replaced file"), b"new-backup");
+
+        let entries: Vec<_> = fs::read_dir(&dir)
+            .expect("read dir")
+            .map(|e| e.expect("dir entry").file_name())
+            .collect();
+        assert_eq!(entries, vec![std::ffi::OsString::from("backup.zip")]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_file_atomic_failure_keeps_target_and_cleans_temp_file() {
+        let dir = temp_test_dir("atomic-fail");
+        let target = dir.join("existing-dir");
+        fs::create_dir_all(&target).expect("create target dir");
+        fs::write(target.join("keep.txt"), b"keep").expect("write file inside target dir");
+
+        write_file_atomic(&target, b"new-bytes").expect_err("renaming over non-empty dir must fail");
+        assert_eq!(
+            fs::read(target.join("keep.txt")).expect("target dir contents intact"),
+            b"keep"
+        );
+
+        let entries: Vec<_> = fs::read_dir(&dir)
+            .expect("read dir")
+            .map(|e| e.expect("dir entry").file_name())
+            .collect();
+        assert_eq!(entries, vec![std::ffi::OsString::from("existing-dir")]);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

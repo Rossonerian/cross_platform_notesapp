@@ -19,3 +19,13 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Google Tink references compile-time annotation classes not shipped in the APK.
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn javax.annotation.**
+
+# Keep the app's Capacitor plugin and its @PluginMethod / @ActivityCallback
+# entrypoints invoked by reflection, plus the Glance widget classes.
+-keep class dev.notesapp.app.PebbleNativePlugin { *; }
+-keep class dev.notesapp.app.PebbleGlanceWidgetReceiver { *; }
+-keep class dev.notesapp.app.PebbleGlanceWidget { *; }
