@@ -210,13 +210,15 @@ export function CommandPalette({
     });
   }, [actions, query]);
 
+  const visible = useMemo(() => filtered.slice(0, 50), [filtered]);
+
   useEffect(() => {
     setActiveIndex(0);
   }, [query]);
 
   const clampedIndex =
-    filtered.length === 0 ? -1 : Math.min(activeIndex, filtered.length - 1);
-  const activeAction = clampedIndex >= 0 ? filtered[clampedIndex] : undefined;
+    visible.length === 0 ? -1 : Math.min(activeIndex, visible.length - 1);
+  const activeAction = clampedIndex >= 0 ? visible[clampedIndex] : undefined;
   const activeOptionId =
     activeAction !== undefined ? `${optionPrefix}-${clampedIndex}` : undefined;
 
@@ -288,15 +290,18 @@ export function CommandPalette({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) {
+              return;
+            }
             if (e.key === 'ArrowDown') {
               e.preventDefault();
-              if (filtered.length > 0) {
-                setActiveIndex((prev) => (prev + 1) % filtered.length);
+              if (visible.length > 0) {
+                setActiveIndex((prev) => (prev + 1) % visible.length);
               }
             } else if (e.key === 'ArrowUp') {
               e.preventDefault();
-              if (filtered.length > 0) {
-                setActiveIndex((prev) => (prev - 1 + filtered.length) % filtered.length);
+              if (visible.length > 0) {
+                setActiveIndex((prev) => (prev - 1 + visible.length) % visible.length);
               }
             } else if (e.key === 'Enter') {
               if (activeAction !== undefined) {
@@ -308,12 +313,12 @@ export function CommandPalette({
         />
 
         <ul id={listboxId} role="listbox" aria-label="Palette results" className="palette-list">
-          {filtered.length === 0 ? (
+          {visible.length === 0 ? (
             <li className="palette-item" aria-disabled="true">
               <span>No matching commands or notes</span>
             </li>
           ) : (
-            filtered.map((action, idx) => {
+            visible.map((action, idx) => {
               const selected = idx === clampedIndex;
               return (
                 <li
@@ -352,6 +357,12 @@ export function CommandPalette({
             })
           )}
         </ul>
+
+        {filtered.length > visible.length && (
+          <p className="view-subtitle" role="status">
+            {`Showing ${visible.length} of ${filtered.length}. Type more to narrow it down.`}
+          </p>
+        )}
       </div>
     </div>
   );

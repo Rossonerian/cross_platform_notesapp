@@ -39,5 +39,6 @@ test('a database that cannot open shows an error with a working retry', async ({
   await page.evaluate(() => (window as unknown as { healDb: () => void }).healDb());
   await page.getByRole('button', { name: 'Try again' }).click();
   await expect(page.getByText('Pebble could not open your notes')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Board' }).first()).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Today stream' })).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
 });

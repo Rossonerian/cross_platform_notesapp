@@ -44,7 +44,7 @@ const INPUT_STYLE: CSSProperties = {
   border: '1px solid var(--border-strong)',
   padding: 'calc(var(--space-unit) * 1.5) calc(var(--space-unit) * 2)',
   fontFamily: 'var(--font-ui)',
-  fontSize: '0.875rem',
+  fontSize: '1rem',
   width: '100%',
   minWidth: 0,
   maxWidth: '320px',

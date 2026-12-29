@@ -115,12 +115,17 @@ class CheckboxWidget extends WidgetType {
   constructor(
     private readonly checked: boolean,
     private readonly boxFrom: number,
+    private readonly taskText: string,
   ) {
     super();
   }
 
   override eq(other: CheckboxWidget): boolean {
-    return this.checked === other.checked && this.boxFrom === other.boxFrom;
+    return (
+      this.checked === other.checked &&
+      this.boxFrom === other.boxFrom &&
+      this.taskText === other.taskText
+    );
   }
 
   override toDOM(view: EditorView): HTMLElement {
@@ -128,7 +133,15 @@ class CheckboxWidget extends WidgetType {
     input.type = 'checkbox';
     input.className = 'cm-pebble-checkbox';
     input.checked = this.checked;
-    input.setAttribute('aria-label', this.checked ? 'Mark task incomplete' : 'Mark task complete');
+    const label =
+      this.taskText.length > 0
+        ? this.checked
+          ? `Mark "${this.taskText}" incomplete`
+          : `Mark "${this.taskText}" complete`
+        : this.checked
+          ? 'Mark task incomplete'
+          : 'Mark task complete';
+    input.setAttribute('aria-label', label);
     input.addEventListener('mousedown', (event) => {
       event.preventDefault();
     });
@@ -275,6 +288,7 @@ function buildVisibleDecorations(view: EditorView): DecorationSet {
             const boxFrom = bulletFrom + checkboxMatch[2].length;
             const boxTo = boxFrom + 3;
             const checked = checkboxMatch[3].toLowerCase() === 'x';
+            const taskText = text.slice(boxTo - line.from).trim().slice(0, 80);
             if (isActiveLine) {
               decos.push(
                 Decoration.mark({ class: 'cm-pebble-mark-muted' }).range(bulletFrom, boxFrom),
@@ -284,7 +298,7 @@ function buildVisibleDecorations(view: EditorView): DecorationSet {
             }
             decos.push(
               Decoration.replace({
-                widget: new CheckboxWidget(checked, boxFrom),
+                widget: new CheckboxWidget(checked, boxFrom, taskText),
               }).range(boxFrom, boxTo),
             );
           } else {

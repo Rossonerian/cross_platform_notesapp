@@ -132,7 +132,8 @@ body {
   white-space: nowrap;
 }
 
-.sync-status-btn:disabled {
+.sync-status-btn:disabled,
+.sync-status-btn[aria-disabled='true'] {
   cursor: default;
 }
 

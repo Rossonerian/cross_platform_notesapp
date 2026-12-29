@@ -80,6 +80,7 @@ function getStatusPresentation(
 
 export function SyncStatusBadge({ status, lastSyncAt, error, onClick }: SyncStatusBadgeProps) {
   const presentation = getStatusPresentation(status, lastSyncAt, error);
+  const isSyncing = status === 'syncing';
 
   return (
     <button
@@ -88,8 +89,12 @@ export function SyncStatusBadge({ status, lastSyncAt, error, onClick }: SyncStat
       data-sync-status={status}
       aria-label={presentation.ariaLabel}
       title={error ?? presentation.ariaLabel}
-      disabled={status === 'syncing'}
-      onClick={onClick}
+      aria-disabled={isSyncing ? 'true' : undefined}
+      onClick={() => {
+        if (!isSyncing) {
+          onClick();
+        }
+      }}
     >
       <span className="sync-status-icon" aria-hidden="true">
         <Icon name={presentation.icon} size={16} />

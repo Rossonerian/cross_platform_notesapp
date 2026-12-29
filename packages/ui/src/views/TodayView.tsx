@@ -1,5 +1,5 @@
 import { extractTasks, getRollover, localDateString } from '@pebble/core';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import * as Y from 'yjs';
 import { BacklinksDrawer } from '../components/BacklinksDrawer';
 import { NoteEditor } from '../editor/NoteEditor';
@@ -89,39 +89,56 @@ export function TodayView({ onOpenNote, onSelectTag }: TodayViewProps) {
   const [todayDate, setTodayDate] = useState<string>(() => localDateString(new Date()));
   const [todayDoc, setTodayDoc] = useState<Y.Doc | null>(null);
   const [rolloverEntries, setRolloverEntries] = useState<RolloverEntry[]>([]);
+  const [loadError, setLoadError] = useState(false);
   const isCompact = useCompactViewport();
+
+  const loadGenRef = useRef(0);
+  const mountedRef = useRef(true);
+  const hasDocRef = useRef(false);
 
   const todayId = vault.getTodayNoteId();
   const todayMeta = index[todayId];
 
-  const syncTodayDoc = useCallback(async () => {
-    const currentDate = vault.getTodayDate();
-    setTodayDate(currentDate);
-    await vault.runRolloverForToday();
-    const doc = await vault.openNote(vault.getTodayNoteId());
-    setTodayDoc(doc);
-    setRolloverEntries(getRollover(doc));
-  }, [vault]);
-
   useEffect(() => {
-    let cancelled = false;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadGenRef.current += 1;
+    };
+  }, []);
 
-    const load = async () => {
+  const loadToday = useCallback(async () => {
+    const gen = ++loadGenRef.current;
+    if (!hasDocRef.current) {
+      setLoadError(false);
+    }
+    try {
       const currentDate = vault.getTodayDate();
       await vault.runRolloverForToday();
       const doc = await vault.openNote(vault.getTodayNoteId());
-      if (cancelled) return;
+      if (!mountedRef.current || gen !== loadGenRef.current) {
+        return;
+      }
+      hasDocRef.current = true;
+      setLoadError(false);
       setTodayDate(currentDate);
       setTodayDoc(doc);
       setRolloverEntries(getRollover(doc));
-    };
+    } catch {
+      if (!mountedRef.current || gen !== loadGenRef.current) {
+        return;
+      }
+      if (hasDocRef.current) {
+        showToast({ kind: 'error', text: "Could not refresh today's note." });
+      } else {
+        setLoadError(true);
+      }
+    }
+  }, [vault, showToast]);
 
-    void load();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [vault]);
+  useEffect(() => {
+    void loadToday();
+  }, [loadToday]);
 
   useEffect(() => {
     if (!todayDoc) return;
@@ -137,9 +154,11 @@ export function TodayView({ onOpenNote, onSelectTag }: TodayViewProps) {
   }, [todayDoc]);
 
   useEffect(() => {
+    let disposed = false;
+
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        void syncTodayDoc();
+        void loadToday();
       }
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
@@ -147,20 +166,23 @@ export function TodayView({ onOpenNote, onSelectTag }: TodayViewProps) {
     let midnightTimer: ReturnType<typeof setTimeout> | null = null;
     const scheduleMidnight = () => {
       midnightTimer = setTimeout(() => {
-        void syncTodayDoc().finally(() => {
-          scheduleMidnight();
+        void loadToday().finally(() => {
+          if (!disposed) {
+            scheduleMidnight();
+          }
         });
       }, msUntilNextMidnight());
     };
     scheduleMidnight();
 
     return () => {
+      disposed = true;
       document.removeEventListener('visibilitychange', onVisibilityChange);
       if (midnightTimer !== null) {
         clearTimeout(midnightTimer);
       }
     };
-  }, [syncTodayDoc]);
+  }, [loadToday]);
 
   const handleOpenLink = useCallback(
     (target: string) => {
@@ -313,9 +335,34 @@ export function TodayView({ onOpenNote, onSelectTag }: TodayViewProps) {
             onOpenLink={handleOpenLink}
             onClickTag={onSelectTag}
           />
+        ) : loadError ? (
+          <div
+            className="editor-surface"
+            role="alert"
+            style={{ border: 'none', padding: isCompact ? '20px' : '52px' }}
+          >
+            <div
+              className="editor-body"
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '12px',
+                alignItems: 'flex-start',
+              }}
+            >
+              <p style={{ margin: 0 }}>Could not open today&apos;s note.</p>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void loadToday()}
+              >
+                Try again
+              </button>
+            </div>
+          </div>
         ) : (
           <div className="editor-surface" style={{ border: 'none', padding: isCompact ? '20px' : '52px' }}>
-            <div className="editor-body">Loading today&apos;s note...</div>
+            <div className="editor-body" role="status">Loading today&apos;s note...</div>
           </div>
         )}
       </div>
@@ -331,7 +378,7 @@ export function TodayView({ onOpenNote, onSelectTag }: TodayViewProps) {
             color: 'var(--text-secondary)',
             fontWeight: 500,
           }}
-          onClick={() => void syncTodayDoc()}
+          onClick={() => void loadToday()}
         >
           Look for unfinished tasks
         </button>

@@ -3,6 +3,7 @@ import { applyTheme } from '@pebble/themes';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './app/App';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import type { PlatformBridge } from './platform/bridge';
 import { VaultProvider } from './vault/context';
 import { VaultController } from './vault/controller';
@@ -18,12 +19,18 @@ export function mountPebbleApp(
   document.documentElement.style.removeProperty('background-color');
 
   const controller = new VaultController(store, bridge);
+  const exportBackup = async (): Promise<boolean> => {
+    const result = await controller.exportBackupZip();
+    return result !== null;
+  };
 
   createRoot(rootEl).render(
     <StrictMode>
-      <VaultProvider controller={controller}>
-        <App bridge={bridge} kv={store.kv} />
-      </VaultProvider>
+      <ErrorBoundary onExportBackup={exportBackup}>
+        <VaultProvider controller={controller}>
+          <App bridge={bridge} kv={store.kv} />
+        </VaultProvider>
+      </ErrorBoundary>
     </StrictMode>,
   );
 }

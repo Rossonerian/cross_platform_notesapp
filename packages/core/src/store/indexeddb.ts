@@ -191,8 +191,16 @@ export class IndexedDbDocStore implements DocStore {
         reject(req.error ?? new Error('Failed to open IndexedDB'));
       };
     });
+    // open() can also throw at once, for example when the browser blocks storage.
+    // Forget the failed attempt so that the next call tries again.
+    const attempt = this.dbPromise;
+    attempt.catch(() => {
+      if (this.dbPromise === attempt) {
+        this.dbPromise = null;
+      }
+    });
 
-    return this.dbPromise;
+    return attempt;
   }
 }
 
