@@ -756,3 +756,18 @@ for (const vp of VIEWPORTS) {
     }
   });
 }
+
+test('on a phone the top bar stays below the status bar while scrolling', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 420 });
+  await page.goto('/');
+  await openBoard(page);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 52 } });
+  await page.evaluate(() => document.documentElement.setAttribute('data-platform', 'android'));
+
+  const bar = page.getByRole('banner');
+  expect((await bar.boundingBox())?.y).toBeGreaterThanOrEqual(52);
+  await page.evaluate(() => window.scrollTo(0, 400));
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(100);
+  expect((await bar.boundingBox())?.y).toBeGreaterThanOrEqual(52);
+});

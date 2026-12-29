@@ -986,6 +986,22 @@ textarea::placeholder {
     calc(var(--space-unit) * 4 + env(safe-area-inset-left));
 }
 
+/* Keep the sticky top bar below the phone's status bar, and hide notes that scroll behind the clock. */
+[data-platform='ios'] .app-chrome,
+[data-platform='android'] .app-chrome {
+  top: env(safe-area-inset-top, 0px);
+}
+
+[data-platform='ios'] body::before,
+[data-platform='android'] body::before {
+  content: '';
+  position: fixed;
+  inset: 0 0 auto;
+  height: env(safe-area-inset-top, 0px);
+  background-color: var(--surface-canvas);
+  z-index: 29;
+}
+
 @media (max-width: 600px) {
   [data-platform='ios'] .app-shell,
   [data-platform='android'] .app-shell {

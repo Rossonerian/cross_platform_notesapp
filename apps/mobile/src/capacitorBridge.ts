@@ -1,5 +1,10 @@
 import { App as CapacitorApp } from '@capacitor/app';
-import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
+import {
+  Capacitor,
+  SystemBars,
+  SystemBarsStyle,
+  type PluginListenerHandle,
+} from '@capacitor/core';
 import {
   base64ToBytes,
   bytesToBase64,
@@ -112,8 +117,12 @@ export function createCapacitorPlatformBridge(deps?: CapacitorBridgeDeps): Platf
       const res = await native.getSystemAccentSeed();
       return res.seed;
     },
-    async setWindowMaterial() {
-      // Window material is unsupported on mobile platforms.
+    async setWindowMaterial(_material, mode) {
+      // Phones have no window material, but the clock and battery icons must suit the app's mode,
+      // which can differ from the phone's own.
+      await SystemBars.setStyle({
+        style: mode === 'dark' ? SystemBarsStyle.Dark : SystemBarsStyle.Light,
+      });
     },
     async saveExport(files, suggestedName) {
       const zipped = zipVault(files);
