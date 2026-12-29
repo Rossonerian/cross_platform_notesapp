@@ -262,3 +262,14 @@ Known and not fixed: if the app is closed in the middle of pairing, a duplicate 
 device. Nothing is lost.
 
 UNVERIFIED: a real Android phone, the Mac app window, Windows, and sync against a live server.
+
+## Version 0.1.0 (2026-12-29)
+
+- The sync server now runs on any recent Postgres, through `pg` in place of the Neon-only driver.
+- Self-hosting: `pnpm selfhost` (setup, check, recover), Docker, Render and Cloudflare files, and [SELF_HOSTING.md](SELF_HOSTING.md).
+- Supabase without a server: `sql/supabase.sql` turns the access rules on.
+- App: an error screen with Reload and Export backup, a retry on Today, and a content policy on the web page. Trying again after the browser refuses to open storage now works.
+- Dependencies added: `pg` 8 and `@types/pg`. Removed: the Neon driver.
+- Verified: typecheck, lint, 306 unit tests on Node 24, 116 browser tests, 19 Rust tests, concurrent saves on Postgres 16, the Docker setup with backup and restore, and the server in Cloudflare's local test runtime.
+- Built: Mac app and installer, Android debug and release, iOS simulator app.
+- UNVERIFIED: live Neon, Supabase, Render and Cloudflare accounts; HTTPS through Caddy; 0.1.0 on a real phone or the installed Mac app; Windows and Linux; the updated CI file.

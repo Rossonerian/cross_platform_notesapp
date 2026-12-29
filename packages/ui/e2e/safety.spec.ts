@@ -119,4 +119,32 @@ test.describe('App safety', () => {
     await expect(page.getByText("Could not open today's note.")).toHaveCount(0);
     await expect(page.getByRole('region', { name: 'Today stream' }).locator('.cm-content')).toBeVisible();
   });
+
+  test('a crash while drawing shows Reload and a working backup, and Reload recovers', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await expect(page.getByRole('region', { name: 'Today stream' })).toBeVisible();
+
+    // Today draws the date with this call, so opening Today again now crashes the drawing.
+    await openBoard(page);
+    await page.evaluate(() => {
+      Date.prototype.toLocaleDateString = () => {
+        throw new Error('drawing failed');
+      };
+    });
+    await page.getByRole('button', { name: 'Today', exact: true }).first().click();
+
+    const crash = page.getByRole('alert');
+    await expect(crash.getByRole('heading', { level: 1 })).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Primary navigation' })).toHaveCount(0);
+
+    const download = page.waitForEvent('download');
+    await crash.getByRole('button', { name: /export backup/i }).click();
+    expect((await download).suggestedFilename()).toMatch(/\.zip$/);
+
+    await crash.getByRole('button', { name: /reload/i }).click();
+    await expect(page.getByRole('region', { name: 'Today stream' })).toBeVisible();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  });
 });

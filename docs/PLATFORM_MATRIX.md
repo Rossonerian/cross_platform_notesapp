@@ -9,7 +9,7 @@
 | Local storage engine | ✅ (IndexedDB) | ✅ (IndexedDB) | ✅ (IndexedDB) | ✅ (IndexedDB) | ✅ (SQLite) | ✅ (SQLite) |
 | Offline editing | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Today + rollover | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Themes (4 × light/dark) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Themes (5 × light/dark) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Window material | ❌ | ✅ (`HudWindow`) | ✅ (Mica / Acrylic) | ❌ | ❌ | ❌ |
 | System accent | ❌ | ✅ | ✅ | ❌ | ✅ | ❌ |
 | Global shortcut | ❌ | ✅ (`Command+Option+N`) | ✅ (`Control+Alt+N`) | ⚠️ (X11 only; no Wayland) | ❌ | ❌ |
@@ -29,6 +29,8 @@
 
 ## Evidence
 
+This table is from the v0 release. For the 0.1.0 checks, see "Version 0.1.0" in [PROGRESS.md](PROGRESS.md).
+
 "Built in CI" refers to [run 50536181253](https://github.com/Rossonerian/cross_platform_notesapp/actions/runs/50536181253) on commit `9c4bdc2`, where all six jobs passed. Its artifacts expire after 14 days.
 
 | Target | Built locally | Built in CI | Run | Notes |
@@ -39,7 +41,7 @@
 | Linux (`@pebble/desktop`) | No | Yes (`.AppImage`, `.deb`) | `UNVERIFIED` | Packages built, not installed or run yet. The `.deb` installs `/usr/bin/pebble`. |
 | Android (`@pebble/mobile`) | Yes (`app-debug.apk`, 7 JVM tests) | Yes | `UNVERIFIED` | Not run on an Android device or emulator yet. |
 | iOS (`@pebble/mobile`) | Yes (unsigned Simulator + 16 Swift checks) | Yes | `UNVERIFIED` | Not run on an iOS device or Simulator runtime yet. |
-| Sync (`edge-api` + Supabase) | Yes (7 PGlite tests + core tests) | Yes | `UNVERIFIED` against live services | Tested with PGlite and mocks only; live Neon/Supabase `UNVERIFIED`. |
+| Sync (`edge-api` + Supabase) | Yes (7 PGlite tests + core tests) | Yes | `UNVERIFIED` against live services | Tested with PGlite and mocks only; live Neon/Supabase `UNVERIFIED`. 0.1.0 adds real Postgres 16 in Docker and Cloudflare's local test runtime. |
 
 ## Known Issues
 

@@ -23,7 +23,7 @@ Any recent Postgres works. We tested version 16. The hosts below are examples, n
 
 If you are not sure, choose A.
 
-**Which of these did we test?** We ran setup B from start to finish with Docker, without the HTTPS part. We also tested a database with its own certificate, and that the server builds for Cloudflare.
+**Which of these did we test?** We ran setup B from start to finish with Docker, without the HTTPS part. We also tested a database with its own certificate, and the server in Cloudflare's local test runtime.
 We have not tested the steps for the other hosts on live accounts. They come from each host's documentation.
 
 ### Database plans
