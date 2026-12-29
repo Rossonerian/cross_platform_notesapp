@@ -117,18 +117,9 @@ Set `CORS_ORIGINS` to include `capacitor://localhost`.
 
 ## 8. Sync Backend Setup (**UNVERIFIED against live services**)
 
-### Neon / `edge-api` (**UNVERIFIED**)
+Set up the server or Supabase project with [SELF_HOSTING.md](SELF_HOSTING.md), then connect the first device from **Settings > Sync**.
 
-1. Copy `apps/edge-api/.env.example` to `apps/edge-api/.env` (never commit `.env`).
-2. Set `DATABASE_URL` (Neon Postgres), `EDGE_BOOTSTRAP_SECRET`, and `CORS_ORIGINS` (include `http://localhost:5173`, `tauri://localhost`, `http://tauri.localhost`, `https://localhost`, `capacitor://localhost` as needed).
-3. Apply migrations (`sql/schema.sql` and `apps/edge-api/sql/auth.sql` via `migrateDatabase` in `apps/edge-api/src/migrate.ts`).
-4. Bootstrap Device 1 using the `curl` commands in `apps/edge-api/README.md` (`/v1/pair/create` with `X-Bootstrap-Secret`, then `/v1/pair/claim`), or use **Settings > Sync & E2EE > Edge API** in the app.
-5. Run the Neon `node` `\x` `BYTEA` smoke check in `apps/edge-api/README.md`.
+- **Sync server:** run the smoke check in `apps/edge-api/README.md`. Add `http://localhost:5173` to `CORS_ORIGINS` when you test the development web app.
+- **Supabase without a server:** run `sql/schema.sql`, then `sql/supabase.sql`. Sign in with two different emails and confirm that neither sees the other's notes. Then run the Supabase smoke check in `apps/edge-api/README.md`.
+- **Real Postgres test:** `TEST_DATABASE_URL=postgres://... pnpm --filter @pebble/edge-api test`. It only accepts a database on this computer.
 
-### Supabase (**UNVERIFIED**)
-
-1. Apply `sql/schema.sql` to your Supabase Postgres database.
-2. **CRITICAL:** Uncomment the Row-Level Security statements in `sql/schema.sql:39-45` (`ALTER TABLE ... ENABLE ROW LEVEL SECURITY` and `CREATE POLICY ...`) before exposing the `anon` key.
-3. Enable Email OTP authentication in Supabase Auth.
-4. In Pebble **Settings > Sync & E2EE > Supabase**, enter your Supabase URL and `anon` key, send an OTP to your email, and click **Verify OTP**.
-5. Run the Supabase `\x` `BYTEA` + `ignoreDuplicates` smoke check in `apps/edge-api/README.md`.

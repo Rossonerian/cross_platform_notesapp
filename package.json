@@ -10,7 +10,8 @@
     "typecheck": "pnpm -r --if-present typecheck",
     "lint": "eslint .",
     "test": "pnpm -r --if-present test",
-    "build": "pnpm -r --if-present build"
+    "build": "pnpm -r --if-present build",
+    "selfhost": "pnpm --silent --filter @pebble/edge-api selfhost"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

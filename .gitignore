@@ -9,3 +9,5 @@ target
 playwright-report
 test-results
 apps/mobile/ios/App/Pods
+
+.wrangler/

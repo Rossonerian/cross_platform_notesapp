@@ -7,7 +7,7 @@ const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_DEFAULT_BODY_BYTES = 64 * 1024;
 const MAX_PULL_PAGE_BYTES = 1_572_864;
 const PULL_ROW_OVERHEAD_BYTES = 256;
-const PAIR_CODE_TTL_MS = 10 * 60 * 1000;
+export const PAIR_CODE_TTL_MS = 10 * 60 * 1000;
 const PAIR_LIMIT_MAX_FAILURES = 20;
 const PAIR_LIMIT_WINDOW_MS = 60_000;
 
@@ -135,7 +135,7 @@ async function sha256Bytes(input: string): Promise<Uint8Array> {
   return new Uint8Array(digest);
 }
 
-async function sha256Hex(input: string): Promise<string> {
+export async function sha256Hex(input: string): Promise<string> {
   const bytes = await sha256Bytes(input);
   let hex = '';
   for (let i = 0; i < bytes.length; i++) {
@@ -153,7 +153,7 @@ async function constantTimeEqualStrings(a: string, b: string): Promise<boolean> 
   return diff === 0;
 }
 
-function randomBase64Url(byteLength: number): string {
+export function randomBase64Url(byteLength: number): string {
   const bytes = new Uint8Array(byteLength);
   crypto.getRandomValues(bytes);
   return bytesToBase64(bytes)
