@@ -56,11 +56,11 @@ pub fn set_window_material(
     #[cfg(target_os = "macos")]
     {
         use window_vibrancy::{apply_vibrancy, clear_vibrancy, NSVisualEffectMaterial};
+        // Applying always adds a layer, so remove the previous one first.
+        let _ = clear_vibrancy(&window);
         if material == "vibrancy" {
             apply_vibrancy(&window, NSVisualEffectMaterial::HudWindow, None, None)
                 .map_err(|e| format!("failed to apply vibrancy: {e}"))?;
-        } else {
-            let _ = clear_vibrancy(&window);
         }
         if let Some(theme) = window_theme {
             if let Err(err) = window.set_theme(Some(theme)) {

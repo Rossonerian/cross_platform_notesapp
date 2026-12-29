@@ -10,9 +10,15 @@
   font-family: var(--font-ui);
 }
 
+/* Text sits directly on this background, so it keeps enough tint to stay
+   readable over any window or wallpaper behind the app. */
 [data-theme="liquid-glass"][data-material="vibrancy"],
 [data-theme="liquid-glass"][data-material="mica"],
-[data-theme="liquid-glass"][data-material="acrylic"],
+[data-theme="liquid-glass"][data-material="acrylic"] {
+  background-color: color-mix(in srgb, var(--surface-canvas) 85%, transparent);
+  background-image: none;
+}
+
 [data-theme="liquid-glass"][data-material="vibrancy"] body,
 [data-theme="liquid-glass"][data-material="mica"] body,
 [data-theme="liquid-glass"][data-material="acrylic"] body {

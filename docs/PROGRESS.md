@@ -272,4 +272,11 @@ UNVERIFIED: a real Android phone, the Mac app window, Windows, and sync against 
 - Dependencies added: `pg` 8 and `@types/pg`. Removed: the Neon driver.
 - Verified: typecheck, lint, 306 unit tests on Node 24, 116 browser tests, 19 Rust tests, concurrent saves on Postgres 16, the Docker setup with backup and restore, and the server in Cloudflare's local test runtime.
 - Built: Mac app and installer, Android debug and release, iOS simulator app.
-- UNVERIFIED: live Neon, Supabase, Render and Cloudflare accounts; HTTPS through Caddy; 0.1.0 on a real phone or the installed Mac app; Windows and Linux; the updated CI file.
+- Tested on 2026-12-30 on the installed Mac app and a real Android phone: updating keeps notes, writing, tasks, search,
+  themes, restart and export; on the phone also pin, archive, delete, capture links and sharing. Sync was tested
+  between separate notebooks on one computer.
+- Fixed from that test: the phone's top bar slid under the status bar; the phone's clock and battery icons were
+  unreadable on light themes; Liquid Glass text on the Mac was hard to read over bright windows; a Mac export waited
+  on a request for access to the whole Documents folder.
+- Known and not fixed: a removed device shows "HTTP 401: Unauthorized" instead of saying that it was removed.
+- UNVERIFIED: live Neon, Supabase, Render and Cloudflare accounts; HTTPS through Caddy; sync and a finished export on a real phone; the home screen widget; the Mac capture shortcut; Windows and Linux; the updated CI file.

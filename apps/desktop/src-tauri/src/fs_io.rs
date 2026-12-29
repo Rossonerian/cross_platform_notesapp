@@ -325,7 +325,9 @@ pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         return Err(err);
     }
 
-    #[cfg(unix)]
+    // On macOS, opening the folder asks for access to all of it (Documents, Desktop) and
+    // blocks the export until the user answers. The save dialog only grants the chosen file.
+    #[cfg(all(unix, not(target_os = "macos")))]
     if let Ok(dir) = fs::File::open(parent) {
         let _ = dir.sync_all();
     }

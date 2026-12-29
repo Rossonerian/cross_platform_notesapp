@@ -771,3 +771,35 @@ test('on a phone the top bar stays below the status bar while scrolling', async 
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(100);
   expect((await bar.boundingBox())?.y).toBeGreaterThanOrEqual(52);
 });
+
+test('Liquid Glass text stays readable over any window behind the app', async ({ page }) => {
+  await page.goto('/');
+  for (const mode of ['Light', 'Dark'] as const) {
+    await setTheme(page, 'Liquid Glass', mode);
+    const contrast = await page.evaluate((behind) => {
+      const root = document.documentElement;
+      root.setAttribute('data-material', 'vibrancy');
+      const canvas = document.createElement('canvas');
+      canvas.width = 1;
+      canvas.height = 1;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('no 2d context');
+      const luminance = (...layers: string[]): number => {
+        for (const layer of layers) {
+          ctx.fillStyle = layer;
+          ctx.fillRect(0, 0, 1, 1);
+        }
+        const [r = 0, g = 0, b = 0] = Array.from(ctx.getImageData(0, 0, 1, 1).data, (v) => {
+          const c = v / 255;
+          return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const style = getComputedStyle(root);
+      const back = luminance(behind, style.backgroundColor);
+      const text = luminance(style.getPropertyValue('--text-secondary').trim());
+      return (Math.max(back, text) + 0.05) / (Math.min(back, text) + 0.05);
+    }, mode === 'Dark' ? 'white' : 'black');
+    expect(contrast, mode).toBeGreaterThanOrEqual(4.5);
+  }
+});
