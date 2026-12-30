@@ -414,6 +414,11 @@ input[type='checkbox'].cm-pebble-checkbox:checked::after,
   flex-shrink: 0;
 }
 
+/* Short labels such as "All" stay easy to click in any font. :where keeps the 44px touch size in charge on phones. */
+:where(.board-filter-scroll > button) {
+  min-width: 24px;
+}
+
 .board-filter-scroll::-webkit-scrollbar {
   display: none;
 }
