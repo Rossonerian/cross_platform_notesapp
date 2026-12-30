@@ -1,22 +1,12 @@
 # @pebble/edge-api
 
-Edge-pure Hono sync and device-pairing API backed by Postgres (Neon in production, PGlite in tests).
+Hono sync and device-pairing API for any recent Postgres (tested on 16). `src/node.ts` runs it on Node, `src/index.ts` on Cloudflare Workers. Tests use PGlite, plus a real Postgres when `TEST_DATABASE_URL` is set.
 
-## Security Warning (Supabase Deployment)
+To set up a server, follow [docs/SELF_HOSTING.md](../../docs/SELF_HOSTING.md). It also lists every setting.
 
-> **WARNING:** Deploying `sql/schema.sql` to Supabase without uncommenting Row-Level Security (`sql/schema.sql:39-45`) exposes all tenants' notes to any holder of the `anon` key. Before applying `sql/schema.sql` to Supabase, you **must** uncomment:
->
-> - `ALTER TABLE notes ENABLE ROW LEVEL SECURITY;` + `CREATE POLICY notes_owner ...`
-> - `ALTER TABLE note_updates ENABLE ROW LEVEL SECURITY;` + `CREATE POLICY note_updates_owner ...`
-> - `ALTER TABLE assets ENABLE ROW LEVEL SECURITY;` + `CREATE POLICY assets_owner ...`
+## Row level security
 
-## Environment Variables
-
-Copy `.env.example` to `.env` (never commit `.env`) and configure:
-
-- `DATABASE_URL` — Neon Postgres connection string.
-- `EDGE_BOOTSTRAP_SECRET` — Shared secret required for unauthenticated Device-1 bootstrap (`POST /v1/pair/create`). If unset, unauthenticated bootstrap returns `503`.
-- `CORS_ORIGINS` — Comma-separated allowlist of origins. When empty/unset, `Access-Control-Allow-Origin` is omitted (fail-closed, never `*`). Mobile apps require `https://localhost` (Android) and `capacitor://localhost` (iOS); the desktop app requires the Tauri origins (`tauri://localhost` on macOS/Linux, `http://tauri.localhost` on Windows).
+`sql/schema.sql` and `sql/auth.sql` turn on row level security without policies. The server connects as the owner of the tables, so it still reads them, while Supabase's public Data API does not. `sql/supabase.sql` adds the policies that direct Supabase sync needs.
 
 ## Device-1 Bootstrap (`curl`)
 
@@ -37,11 +27,11 @@ curl -sS -X POST https://your-edge-api.example.com/v1/pair/claim \
   -d '{"code":"<CODE_FROM_STEP_1>","deviceName":"Device 1"}'
 ```
 
-## Live Neon / Supabase Smoke Check
+## Live smoke check
 
 Verify `\x` `BYTEA` round-trip and `ON CONFLICT` / `ignoreDuplicates` idempotency against a live database (using untracked `.env` credentials):
 
-### Neon (`POST /v1/sync/push` + `GET /v1/sync/pull` BYTEA & idempotency)
+### Sync server (`POST /v1/sync/push` + `GET /v1/sync/pull` BYTEA & idempotency)
 
 ```bash
 node -e '

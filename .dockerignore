@@ -1,0 +1,15 @@
+node_modules
+**/node_modules
+**/dist
+.git
+.env
+**/.env
+.env.*
+**/.env.*
+!apps/edge-api/.env.example
+apps/desktop/src-tauri/target
+apps/mobile/android
+apps/mobile/ios
+coverage
+playwright-report
+test-results

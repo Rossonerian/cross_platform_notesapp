@@ -1,4 +1,4 @@
-export type ThemeId = 'liquid-glass' | 'material-you' | 'pixel-art' | 'vector-art';
+export type ThemeId = 'loose-sheets' | 'liquid-glass' | 'material-you' | 'pixel-art' | 'vector-art';
 
 export type Mode = 'light' | 'dark';
 

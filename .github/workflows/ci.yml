@@ -10,6 +10,19 @@ permissions:
 jobs:
   ci:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+        env:
+          POSTGRES_PASSWORD: pebble_ci_password
+          POSTGRES_DB: pebble_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -20,9 +33,12 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm audit --prod
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm test
+        env:
+          TEST_DATABASE_URL: postgres://postgres:pebble_ci_password@127.0.0.1:5432/pebble_test
       - run: pnpm build
       - run: pnpm --filter @pebble/ui exec playwright install --with-deps chromium
       - run: pnpm --filter @pebble/ui e2e
@@ -42,11 +58,21 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # 1.100.0
+        with:
+          toolchain: '1.100.0'
       - name: Install Linux system dependencies
         if: matrix.os == 'ubuntu-24.04'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
       - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @pebble/desktop build:web
+      - run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+      - name: Audit Rust dependencies
+        if: matrix.os == 'ubuntu-24.04'
+        working-directory: apps/desktop/src-tauri
+        run: |
+          cargo install cargo-audit --locked --version 0.23.0
+          cargo audit
       - run: pnpm --filter @pebble/desktop tauri build
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -83,7 +109,9 @@ jobs:
       - run: pnpm --filter @pebble/mobile exec cap sync android
       - name: Build and test Android
         working-directory: apps/mobile/android
-        run: ./gradlew testDebugUnitTest assembleDebug
+        run: |
+          ./gradlew testDebugUnitTest assembleDebug assembleRelease
+          test -f app/build/outputs/apk/release/app-release-unsigned.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pebble-mobile-android

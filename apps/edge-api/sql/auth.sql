@@ -27,3 +27,9 @@ CREATE TABLE IF NOT EXISTS edge_pairing_codes (
   expires_at TIMESTAMPTZ NOT NULL,
   used_at    TIMESTAMPTZ
 );
+
+-- Server connects as the table owner, which bypasses RLS
+-- Enabling RLS without policies closes Supabase's public Data API
+ALTER TABLE edge_vaults ENABLE ROW LEVEL SECURITY;
+ALTER TABLE edge_devices ENABLE ROW LEVEL SECURITY;
+ALTER TABLE edge_pairing_codes ENABLE ROW LEVEL SECURITY;

@@ -12,7 +12,7 @@ import {
 } from '../src/crdt';
 import { exportVault, zipVault } from '../src/export';
 import { dailyNoteId } from '../src/ids';
-import { importVault, unzipVault } from '../src/import';
+import { importVault, mergeDailyBody, unzipVault } from '../src/import';
 import type { VaultFile } from '../src/types';
 
 const VAULT_ID = '11111111-1111-4111-8111-111111111111';
@@ -125,6 +125,30 @@ describe('exportVault', () => {
         '## Today\nWork',
     );
     expect(noteFile?.content).not.toContain('<!-- pebble:end-carried -->');
+  });
+
+  it('deduplicates colliding daily export paths with -2/-3 suffixes and re-imports date from suffixed filenames', () => {
+    const d1 = makeDaily('2026-12-13', '2026-12-13T08:00:00.000Z', 'First');
+    const d2 = makeDaily('2026-12-13', '2026-12-13T09:00:00.000Z', 'Second');
+
+    const exported = exportVault([
+      { id: '00000000-0000-4000-8000-000000000001', doc: d1 },
+      { id: '00000000-0000-4000-8000-000000000002', doc: d2 },
+    ]);
+
+    expect(exported.map((f) => f.path)).toEqual([
+      'daily/2026/2026-12-13.md',
+      'daily/2026/2026-12-13-2.md',
+    ]);
+
+    const imported = importVault(
+      [{ path: 'daily/2026/2026-12-13-2.md', content: 'Plain suffixed daily' }],
+      VAULT_ID,
+    );
+    expect(imported).toHaveLength(1);
+    expect(imported[0]!.id).toBe(dailyNoteId(VAULT_ID, '2026-12-13'));
+    expect(getDocMeta(imported[0]!.doc).kind).toBe('daily');
+    expect(getDocMeta(imported[0]!.doc).dailyDate).toBe('2026-12-13');
   });
 });
 
@@ -264,6 +288,76 @@ describe('importVault', () => {
       '## Carried from 2026-12-12\n\nJust a regular heading without marker',
     );
   });
+
+  it('normalises CRLF to LF and strips one leading UTF-8 BOM before parsing', () => {
+    const files: VaultFile[] = [
+      {
+        path: 'notes/crlf-bom.md',
+        content:
+          '\uFEFF---\r\nkind: "note"\r\ntags: [alpha]\r\n---\r\n' +
+          '## Carried from 2026-12-12\r\n\r\n- [ ] task\r\n\r\n' +
+          '<!-- pebble:end-carried -->\r\n\r\nLine 1\r\nLine 2',
+      },
+    ];
+
+    const docs = importVault(files, VAULT_ID);
+    expect(docs).toHaveLength(1);
+    const doc = docs[0]!.doc;
+    expect(getDocMeta(doc).fmTags).toEqual(['alpha']);
+    expect(getRollover(doc)).toEqual([{ sourceDate: '2026-12-12', markdown: '- [ ] task' }]);
+    expect(getBody(doc)).toBe('Line 1\nLine 2');
+  });
+
+  it('classifies non-date files in daily/ and dateless kind: daily frontmatter as note', () => {
+    const files: VaultFile[] = [
+      {
+        path: 'daily/readme.md',
+        content: 'Index inside daily folder',
+      },
+      {
+        path: 'notes/dateless.md',
+        content: '---\nkind: "daily"\n---\nDateless explicit daily',
+      },
+      {
+        path: 'daily/with-fm-date.md',
+        content: '---\ndailyDate: "2026-04-05"\n---\nDaily via frontmatter date',
+      },
+    ];
+
+    const docs = importVault(files, VAULT_ID);
+    expect(docs).toHaveLength(3);
+
+    expect(getDocMeta(docs[0]!.doc).kind).toBe('note');
+    expect(getDocMeta(docs[0]!.doc).dailyDate).toBeUndefined();
+
+    expect(getDocMeta(docs[1]!.doc).kind).toBe('note');
+    expect(getDocMeta(docs[1]!.doc).dailyDate).toBeUndefined();
+
+    expect(docs[2]!.id).toBe(dailyNoteId(VAULT_ID, '2026-04-05'));
+    expect(getDocMeta(docs[2]!.doc).kind).toBe('daily');
+    expect(getDocMeta(docs[2]!.doc).dailyDate).toBe('2026-04-05');
+  });
+
+  it('deduplicates duplicate frontmatter ids for non-daily notes while keeping daily ids deterministic', () => {
+    const sharedId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const files: VaultFile[] = [
+      { path: 'notes/first.md', content: `---\nid: "${sharedId}"\n---\nFirst` },
+      { path: 'notes/second.md', content: `---\nid: "${sharedId}"\n---\nSecond` },
+      { path: 'daily/2026-05-06.md', content: 'Daily A' },
+      { path: 'daily/2026-05-06-2.md', content: 'Daily B' },
+    ];
+
+    const docs = importVault(files, VAULT_ID);
+    expect(docs).toHaveLength(4);
+    expect(docs[0]!.id).toBe(sharedId);
+    expect(docs[1]!.id).not.toBe(sharedId);
+    expect(uuidValidate(docs[1]!.id)).toBe(true);
+    expect(uuidVersion(docs[1]!.id)).toBe(4);
+
+    const expectedDailyId = dailyNoteId(VAULT_ID, '2026-05-06');
+    expect(docs[2]!.id).toBe(expectedDailyId);
+    expect(docs[3]!.id).toBe(expectedDailyId);
+  });
 });
 
 describe('unzipVault', () => {
@@ -300,5 +394,76 @@ describe('unzipVault', () => {
       { level: 1 },
     );
     expect(() => unzipVault(oversizedZip)).toThrow(/uncompressed size/i);
+  });
+
+  it('allows filenames containing double dots while rejecting .. segments and absolute paths', () => {
+    const zip = zipSync({
+      'notes/wait...what.md': strToU8('ok'),
+      'notes/../evil.md': strToU8('no'),
+      'notes\\..\\evil2.md': strToU8('no'),
+      '/abs.md': strToU8('no'),
+    });
+
+    expect(unzipVault(zip)).toEqual([{ path: 'notes/wait...what.md', content: 'ok' }]);
+  });
+
+  it('excludes skipped entries from the 50 MiB declared-size cap', () => {
+    const zip = zipSync(
+      {
+        'assets/large.bin': new Uint8Array(50 * 1024 * 1024 + 1),
+        'notes/small.md': strToU8('hi'),
+      },
+      { level: 1 },
+    );
+
+    expect(unzipVault(zip)).toEqual([{ path: 'notes/small.md', content: 'hi' }]);
+  });
+});
+
+describe('mergeDailyBody', () => {
+  it('returns local body unchanged when identical', () => {
+    const body = 'Morning notes\n- [ ] Call Alex\nEvening wrap-up';
+    expect(mergeDailyBody(body, body)).toBe(body);
+  });
+
+  it('returns local body unchanged when local extends incoming', () => {
+    const local = 'Morning notes\n- [ ] Call Alex\nAdded later';
+    const incoming = 'Morning notes\n- [ ] Call Alex';
+    expect(mergeDailyBody(local, incoming)).toBe(local);
+  });
+
+  it('appends only missing lines when incoming extends local', () => {
+    const local = 'Morning notes';
+    const incoming = 'Morning notes\n- [ ] Call Alex\nEvening wrap-up';
+    expect(mergeDailyBody(local, incoming)).toBe(
+      'Morning notes\n\n- [ ] Call Alex\nEvening wrap-up',
+    );
+  });
+
+  it('appends an edited line from backup once without duplicating unchanged lines', () => {
+    const local = 'Morning notes\nMeet Sam at 3pm\nEvening wrap-up';
+    const incoming = 'Morning notes\nMeet Sam at 2pm\nEvening wrap-up';
+    expect(mergeDailyBody(local, incoming)).toBe(
+      'Morning notes\nMeet Sam at 3pm\nEvening wrap-up\n\nMeet Sam at 2pm',
+    );
+  });
+
+  it('compares trimmed lines as a multiset for repeated identical lines', () => {
+    expect(mergeDailyBody('todo\ntodo', 'todo\ntodo\ntodo')).toBe('todo\ntodo\n\ntodo');
+    expect(mergeDailyBody('todo\ntodo', 'todo')).toBe('todo\ntodo');
+    expect(mergeDailyBody('  todo  ', 'todo\ntodo')).toBe('  todo  \n\ntodo');
+  });
+
+  it('treats checked and unchecked tasks as the same task and keeps local state', () => {
+    expect(mergeDailyBody('- [x] Buy milk', '- [ ] Buy milk')).toBe('- [x] Buy milk');
+    expect(mergeDailyBody('- [ ] Buy milk', '- [x] Buy milk')).toBe('- [ ] Buy milk');
+    expect(mergeDailyBody('  - [X] Buy milk', '- [ ] Buy milk')).toBe('  - [X] Buy milk');
+  });
+
+  it('skips blank-only leftovers and makes a second merge a no-op', () => {
+    expect(mergeDailyBody('Line 1', 'Line 1\n\n   \n')).toBe('Line 1');
+    const first = mergeDailyBody('Line 1\nEdited', 'Line 1\nOriginal\n\nExtra');
+    expect(first).toBe('Line 1\nEdited\n\nOriginal\n\nExtra');
+    expect(mergeDailyBody(first, 'Line 1\nOriginal\n\nExtra')).toBe(first);
   });
 });

@@ -1,0 +1,9 @@
+{
+  "name": "pebble-sync",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-08-04",
+  "observability": {
+    "enabled": true
+  }
+  // Add the settings with: wrangler secret put DATABASE_URL, then wrangler secret put EDGE_BOOTSTRAP_SECRET
+}

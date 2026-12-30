@@ -113,4 +113,30 @@ describe('TauriPlatformBridge', () => {
     expect(unlistenQuick).toHaveBeenCalledTimes(1);
     expect(unlistenInbox).toHaveBeenCalledTimes(1);
   });
+
+  it('forwards material and nullable mode in setWindowMaterial', async () => {
+    const invoke = vi.fn(async () => undefined);
+    const bridge = createTauriPlatformBridge({
+      platform: 'macos',
+      invoke: invoke as never,
+    });
+
+    await bridge.setWindowMaterial('vibrancy');
+    expect(invoke).toHaveBeenNthCalledWith(1, 'set_window_material', {
+      material: 'vibrancy',
+      mode: null,
+    });
+
+    await bridge.setWindowMaterial('vibrancy', 'light');
+    expect(invoke).toHaveBeenNthCalledWith(2, 'set_window_material', {
+      material: 'vibrancy',
+      mode: 'light',
+    });
+
+    await bridge.setWindowMaterial('none', 'dark');
+    expect(invoke).toHaveBeenNthCalledWith(3, 'set_window_material', {
+      material: 'none',
+      mode: 'dark',
+    });
+  });
 });

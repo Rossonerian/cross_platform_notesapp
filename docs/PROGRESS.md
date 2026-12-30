@@ -228,3 +228,55 @@ This replaces the earlier notes that the CI jobs had not run.
 - Run `50536181253` on `9c4bdc2`: all six jobs passed: `ci` (typecheck, lint, 180 tests, build, 7 e2e), `desktop-build` on macOS, Windows and Ubuntu 24.04, `mobile-android`, `mobile-ios`.
 - Artifacts: `.app`, `.dmg`, `.msi`, NSIS `.exe`, `.AppImage`, `.deb`, debug APK, iOS simulator app. Installing and running them on Windows, Linux, Android and iOS is still `UNVERIFIED`.
 - Fixed on the way: the mobile jobs need Node 24 (Capacitor CLI 9). The themes and ui tests failed to load below Node 26 because `@material/material-color-utilities` ships extensionless imports; Vitest now inlines it. The clean-clone check above ran on Node 26, so it had not caught this.
+
+## Loose Sheets design (2026-12-21)
+
+- New default theme `loose-sheets` (light and dark). The four earlier themes stay as options.
+- Reworked Today, Board, note view, Search, Quick capture and Settings; one actions menu per note with undo after delete.
+- Fixes: Settings bottom reachable on phones, focus trap and return in dialogs, failed saves reported, drag selection kept, Android Back steps back instead of leaving the app, Quick capture draft kept, re-import no longer duplicates daily text.
+- Dependencies added: `@fontsource-variable/literata` 5.3.1, `@fontsource-variable/commissioner` 5.3.1, `@capacitor/app` 9.0.2.
+- Verified: typecheck, lint, 216 unit tests, 17 Rust tests, 29 browser tests, Android debug build with its unit tests, iOS simulator build.
+- UNVERIFIED: hardware Back and Quick capture on a real Android phone, Mac window light/dark switching, Windows.
+
+## Regression suite (2026-12-24)
+
+Run with `pnpm --filter @pebble/ui e2e` (102 tests, under two minutes on a Mac).
+
+| File in `packages/ui/e2e` | Covers |
+|---|---|
+| `controls.spec.ts` | Every button, menu item, field and shortcut that works without a network, plus one test for each bug the audit found |
+| `native-shell.spec.ts` | Quick capture and Android Back order, through a stand-in for the native shell (`harness/`) |
+| `layout.spec.ts` | 13 screens x 5 themes x light/dark x 4 sizes: overflow, overlaps, cut-off text, target size, names, focus marks |
+| `screens.spec.ts` | 84 reference pictures. Mac only, skipped in CI because fonts render differently there |
+
+After an intended visual change, look at the new pictures, then update them with
+`pnpm --filter @pebble/ui exec playwright test screens --no-deps --update-snapshots=all`.
+
+Bugs found and fixed: without sync, every keystroke rewrote a sync queue that never emptied (13 MB written for
+900 characters, now none); an edit whose queue write failed was never synced; the card menu could close itself right
+after opening on a phone; Search opened underneath an open menu; an empty Archived or Deleted list hid the active tag
+filter; Tab from a menu lost its place; stale sync messages stayed in Settings; the system colour replaced a chosen
+one; links to a date did not reach that day; small touch targets; a box around the text while typing.
+
+Known and not fixed: if the app is closed in the middle of pairing, a duplicate day note can appear on the other
+device. Nothing is lost.
+
+UNVERIFIED: a real Android phone, the Mac app window, Windows, and sync against a live server.
+
+## Version 0.1.0 (2026-12-29)
+
+- The sync server now runs on any recent Postgres, through `pg` in place of the Neon-only driver.
+- Self-hosting: `pnpm selfhost` (setup, check, recover), Docker, Render and Cloudflare files, and [SELF_HOSTING.md](SELF_HOSTING.md).
+- Supabase without a server: `sql/supabase.sql` turns the access rules on.
+- App: an error screen with Reload and Export backup, a retry on Today, and a content policy on the web page. Trying again after the browser refuses to open storage now works.
+- Dependencies added: `pg` 8 and `@types/pg`. Removed: the Neon driver.
+- Verified: typecheck, lint, 306 unit tests on Node 24, 116 browser tests, 19 Rust tests, concurrent saves on Postgres 16, the Docker setup with backup and restore, and the server in Cloudflare's local test runtime.
+- Built: Mac app and installer, Android debug and release, iOS simulator app.
+- Tested on 2026-12-30 on the installed Mac app and a real Android phone: updating keeps notes, writing, tasks, search,
+  themes, restart and export; on the phone also pin, archive, delete, capture links and sharing. Sync was tested
+  between separate notebooks on one computer.
+- Fixed from that test: the phone's top bar slid under the status bar; the phone's clock and battery icons were
+  unreadable on light themes; Liquid Glass text on the Mac was hard to read over bright windows; a Mac export waited
+  on a request for access to the whole Documents folder.
+- Known and not fixed: a removed device shows "HTTP 401: Unauthorized" instead of saying that it was removed.
+- UNVERIFIED: live Neon, Supabase, Render and Cloudflare accounts; HTTPS through Caddy; sync and a finished export on a real phone; the home screen widget; the Mac capture shortcut; Windows and Linux; the updated CI file.

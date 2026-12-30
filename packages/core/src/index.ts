@@ -6,6 +6,7 @@ export * from './sync/local';
 export * from './sync/http';
 export * from './sync/supabase';
 export * from './sync/queue';
+export * from './sync/timeout';
 export * from './sync/engine';
 export * from './crypto';
 export * from './registry';

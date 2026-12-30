@@ -179,6 +179,10 @@ export class IndexedDbDocStore implements DocStore {
           db.close();
           this.dbPromise = null;
         };
+        // The browser can drop the connection by itself; open a new one on next use.
+        db.onclose = () => {
+          this.dbPromise = null;
+        };
         resolve(db);
       };
 
@@ -187,8 +191,16 @@ export class IndexedDbDocStore implements DocStore {
         reject(req.error ?? new Error('Failed to open IndexedDB'));
       };
     });
+    // open() can also throw at once, for example when the browser blocks storage.
+    // Forget the failed attempt so that the next call tries again.
+    const attempt = this.dbPromise;
+    attempt.catch(() => {
+      if (this.dbPromise === attempt) {
+        this.dbPromise = null;
+      }
+    });
 
-    return this.dbPromise;
+    return attempt;
   }
 }
 

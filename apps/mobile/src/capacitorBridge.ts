@@ -1,4 +1,10 @@
-import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
+import { App as CapacitorApp } from '@capacitor/app';
+import {
+  Capacitor,
+  SystemBars,
+  SystemBarsStyle,
+  type PluginListenerHandle,
+} from '@capacitor/core';
 import {
   base64ToBytes,
   bytesToBase64,
@@ -11,9 +17,18 @@ import { PebbleNative, type PebbleNativePlugin } from './pebbleNative';
 
 export type MobilePlatform = Extract<Platform, 'ios' | 'android'>;
 
+export interface CapacitorAppBackPlugin {
+  addListener(
+    eventName: 'backButton',
+    listenerFunc: () => void,
+  ): Promise<PluginListenerHandle>;
+  minimizeApp(): Promise<void>;
+}
+
 export interface CapacitorBridgeDeps {
   platform?: MobilePlatform;
   native?: PebbleNativePlugin;
+  app?: CapacitorAppBackPlugin;
 }
 
 const SECURE_KEY_RE = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -81,6 +96,7 @@ function subscribeNativeEvent(
 export function createCapacitorPlatformBridge(deps?: CapacitorBridgeDeps): PlatformBridge {
   const platform = deps?.platform ?? detectMobilePlatform();
   const native = deps?.native ?? PebbleNative;
+  const app = deps?.app ?? CapacitorApp;
 
   return {
     platform,
@@ -101,8 +117,12 @@ export function createCapacitorPlatformBridge(deps?: CapacitorBridgeDeps): Platf
       const res = await native.getSystemAccentSeed();
       return res.seed;
     },
-    async setWindowMaterial() {
-      // Window material is unsupported on mobile platforms.
+    async setWindowMaterial(_material, mode) {
+      // Phones have no window material, but the clock and battery icons must suit the app's mode,
+      // which can differ from the phone's own.
+      await SystemBars.setStyle({
+        style: mode === 'dark' ? SystemBarsStyle.Dark : SystemBarsStyle.Light,
+      });
     },
     async saveExport(files, suggestedName) {
       const zipped = zipVault(files);
@@ -220,5 +240,21 @@ export function createCapacitorPlatformBridge(deps?: CapacitorBridgeDeps): Platf
       const { text } = await native.takePendingQuickCapture();
       return text;
     },
+    ...(platform === 'android'
+      ? {
+          onBackButton(handler: () => boolean) {
+            return subscribeNativeEvent(() =>
+              app.addListener('backButton', () => {
+                handler();
+              }),
+            );
+          },
+          leaveApp() {
+            void app.minimizeApp().catch(() => {
+              // Ignore minimize errors
+            });
+          },
+        }
+      : {}),
   };
 }

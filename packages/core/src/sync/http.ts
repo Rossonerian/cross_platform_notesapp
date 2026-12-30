@@ -6,12 +6,17 @@ import {
   type VaultInfo,
   validateEdgeUrl,
 } from './adapter';
+import { withTimeout } from './timeout';
 
 export interface HttpSyncAdapterOptions {
   baseUrl: string;
   getToken?: () => Promise<string | null> | string | null;
   fetchImpl?: typeof fetch;
+  requestTimeoutMs?: number;
 }
+
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const DEFAULT_SYNC_TIMEOUT_MS = 60_000;
 
 interface PullResponse {
   updates: SyncDelta[];
@@ -23,6 +28,7 @@ interface PullResponse {
 interface PushResponse {
   ackIds: string[];
   latestSeq: number;
+  rejected?: Array<{ noteId: string; reason: string }>;
 }
 
 export const MAX_PUSH_BATCH_UPDATES = 500;
@@ -141,6 +147,9 @@ export function chunkPushBatches(
   return batches;
 }
 
+export const DEVICE_REMOVED_MESSAGE =
+  'This device was removed from sync. Your notes are still here. To sync again, disconnect and pair this device again.';
+
 export class HttpSyncError extends Error {
   readonly status: number;
 
@@ -156,14 +165,17 @@ export class HttpSyncError extends Error {
  */
 export class HttpSyncAdapter implements SyncAdapter, EdgePairApi {
   readonly name = 'edge-http';
+  readonly maxPushBytes = 2 * 1024 * 1024;
   private readonly baseUrl: string;
   private readonly getToken: () => Promise<string | null> | string | null;
   private readonly fetchImpl: typeof fetch;
+  private readonly requestTimeoutMs: number | undefined;
 
   constructor(opts: HttpSyncAdapterOptions) {
     this.baseUrl = validateEdgeUrl(opts.baseUrl);
     this.getToken = opts.getToken ?? (() => null);
     this.fetchImpl = opts.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    this.requestTimeoutMs = opts.requestTimeoutMs;
   }
 
   async bootstrapCreate(
@@ -280,6 +292,8 @@ export class HttpSyncAdapter implements SyncAdapter, EdgePairApi {
       const nextSeq = Number(page.latestSeq);
       if (Number.isFinite(nextSeq) && nextSeq > cursor) {
         cursor = nextSeq;
+      } else if (page.hasMore) {
+        throw new Error('The sync server sent the same page again');
       }
 
       if (!page.hasMore) {
@@ -297,13 +311,18 @@ export class HttpSyncAdapter implements SyncAdapter, EdgePairApi {
   async push(
     updates: SyncDelta[],
     registry: NoteRegistryEntry[],
-  ): Promise<{ ackIds: string[]; latestSeq: number }> {
+  ): Promise<{
+    ackIds: string[];
+    latestSeq: number;
+    rejected?: Array<{ noteId: string; reason: string }>;
+  }> {
     const batches = chunkPushBatches(updates, registry);
     if (batches.length === 0) {
       return { ackIds: [], latestSeq: 0 };
     }
 
     const allAckIds: string[] = [];
+    const allRejected: Array<{ noteId: string; reason: string }> = [];
     let latestSeq = 0;
 
     for (const batch of batches) {
@@ -317,6 +336,9 @@ export class HttpSyncAdapter implements SyncAdapter, EdgePairApi {
         true,
       );
       allAckIds.push(...res.ackIds);
+      if (Array.isArray(res.rejected)) {
+        allRejected.push(...res.rejected);
+      }
       const seq = Number(res.latestSeq);
       if (Number.isFinite(seq) && seq > latestSeq) {
         latestSeq = seq;
@@ -326,13 +348,22 @@ export class HttpSyncAdapter implements SyncAdapter, EdgePairApi {
     return {
       ackIds: allAckIds,
       latestSeq,
+      ...(allRejected.length > 0 ? { rejected: allRejected } : {}),
     };
   }
 
   async healthCheck(): Promise<{ ok: boolean; latencyMs: number; message?: string }> {
     const start = Date.now();
+    const timeoutMs = this.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     try {
-      const res = await this.fetchImpl(`${this.baseUrl}/v1/health`, { method: 'GET' });
+      const res = await withTimeout(timeoutMs, async (signal) => {
+        const response = await this.fetchImpl(`${this.baseUrl}/v1/health`, {
+          method: 'GET',
+          signal,
+        });
+        await response.arrayBuffer();
+        return response;
+      });
       const latencyMs = Date.now() - start;
       if (!res.ok) {
         return { ok: false, latencyMs, message: `HTTP ${res.status}` };
@@ -362,25 +393,35 @@ export class HttpSyncAdapter implements SyncAdapter, EdgePairApi {
       headers.set('Authorization', `Bearer ${token}`);
     }
 
-    const res = await this.fetchImpl(`${this.baseUrl}${path}`, {
-      ...init,
-      headers,
-    });
+    const timeoutMs =
+      this.requestTimeoutMs ??
+      (path.startsWith('/v1/sync/') ? DEFAULT_SYNC_TIMEOUT_MS : DEFAULT_REQUEST_TIMEOUT_MS);
 
-    if (!res.ok) {
-      let detail = `HTTP ${res.status}`;
-      try {
-        const text = await res.text();
-        if (text) {
-          const parsed = JSON.parse(text) as { error?: string };
-          detail = parsed.error ? `${detail}: ${parsed.error}` : `${detail}: ${text.slice(0, 200)}`;
-        }
-      } catch {
-        // Ignore parse failures and keep HTTP status detail
+    return withTimeout(timeoutMs, async (signal) => {
+      const res = await this.fetchImpl(`${this.baseUrl}${path}`, {
+        ...init,
+        headers,
+        signal,
+      });
+
+      if (requireAuth && res.status === 401) {
+        throw new HttpSyncError(401, DEVICE_REMOVED_MESSAGE);
       }
-      throw new HttpSyncError(res.status, detail);
-    }
+      if (!res.ok) {
+        let detail = `HTTP ${res.status}`;
+        try {
+          const text = await res.text();
+          if (text) {
+            const parsed = JSON.parse(text) as { error?: string };
+            detail = parsed.error ? `${detail}: ${parsed.error}` : `${detail}: ${text.slice(0, 200)}`;
+          }
+        } catch {
+          // Ignore parse failures and keep HTTP status detail
+        }
+        throw new HttpSyncError(res.status, detail);
+      }
 
-    return (await res.json()) as T;
+      return (await res.json()) as T;
+    });
   }
 }

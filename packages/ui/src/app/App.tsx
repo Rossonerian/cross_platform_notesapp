@@ -1,18 +1,19 @@
 import type { DocStore } from '@pebble/core';
-import { applyTheme, THEME_IDS, type Mode, type ThemeId } from '@pebble/themes';
-import { useCallback, useEffect, useState } from 'react';
+import { applyTheme, THEME_IDS, THEMES, type Mode, type ThemeId } from '@pebble/themes';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BackupBanner } from '../components/BackupBanner';
 import { CommandPalette } from '../components/CommandPalette';
 import { Icon } from '../components/Icon';
 import { QuickCaptureModal } from '../components/QuickCaptureModal';
 import { SettingsModal } from '../components/SettingsModal';
 import { SyncStatusBadge } from '../components/SyncStatusBadge';
-import type { PlatformBridge } from '../platform/bridge';
+import type { PlatformBridge, PlatformCapabilities } from '../platform/bridge';
 import { useUiStore } from '../state/uiStore';
 import { useVault } from '../vault/context';
 import { BoardView } from '../views/BoardView';
 import { CanvasView } from '../views/CanvasView';
 import { TodayView } from '../views/TodayView';
+import { handleAppBackButton } from './backHandler';
 
 const THEME_KV_KEY = 'ui:themeId';
 const MODE_KV_KEY = 'ui:mode';
@@ -32,6 +33,13 @@ function isMode(value: string | null): value is Mode {
   return value === 'light' || value === 'dark';
 }
 
+function resolveEffectiveMaterial(
+  themeId: ThemeId,
+  cap: PlatformCapabilities['windowMaterial'],
+): PlatformCapabilities['windowMaterial'] {
+  return THEMES[themeId].nativeMaterial === 'vibrancy' ? cap : 'none';
+}
+
 export function App({ bridge, kv }: AppProps) {
   const vault = useVault();
 
@@ -46,9 +54,11 @@ export function App({ bridge, kv }: AppProps) {
   const lastSyncAt = useUiStore((s) => s.lastSyncAt);
   const syncError = useUiStore((s) => s.syncError);
   const toast = useUiStore((s) => s.toast);
+  const undoToast = useUiStore((s) => s.undoToast);
 
   const setView = useUiStore((s) => s.setView);
   const openNoteView = useUiStore((s) => s.openNoteView);
+  const goBack = useUiStore((s) => s.goBack);
   const setSelectedTag = useUiStore((s) => s.setSelectedTag);
   const setPaletteOpen = useUiStore((s) => s.setPaletteOpen);
   const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
@@ -61,13 +71,27 @@ export function App({ bridge, kv }: AppProps) {
   const setSyncError = useUiStore((s) => s.setSyncError);
   const showToast = useUiStore((s) => s.showToast);
   const clearToast = useUiStore((s) => s.clearToast);
+  const clearUndoToast = useUiStore((s) => s.clearUndoToast);
+
+  const creatingRef = useRef(false);
+  const undoingRef = useRef(false);
+  const lastMaterialRef = useRef<{
+    material: PlatformCapabilities['windowMaterial'];
+    mode: Mode;
+  } | null>(null);
 
   const [ready, setReady] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
+  const [startAttempt, setStartAttempt] = useState(0);
+  const [viewKey, setViewKey] = useState(0);
+  const [saveError, setSaveError] = useState(() => vault.getSaveError());
   const [firstLaunchAt, setFirstLaunchAt] = useState('');
   const [focusSyncSection, setFocusSyncSection] = useState(false);
   const [syncSnapshot, setSyncSnapshot] = useState(() => vault.getSyncSnapshot());
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [quickCaptureInitialText, setQuickCaptureInitialText] = useState('');
+  const quickCaptureOpenRef = useRef(quickCaptureOpen);
+  quickCaptureOpenRef.current = quickCaptureOpen;
 
   useEffect(() => {
     let cancelled = false;
@@ -91,7 +115,7 @@ export function App({ bridge, kv }: AppProps) {
           : useUiStore.getState().seedColor;
 
       if (resolvedTheme === 'material-you' && storedSeed === null) {
-        const sysSeed = await bridge.getSystemAccentSeed();
+        const sysSeed = await bridge.getSystemAccentSeed().catch(() => null);
         if (!cancelled && sysSeed !== null && /^#[0-9a-fA-F]{6}$/.test(sysSeed)) {
           resolvedSeed = sysSeed;
         }
@@ -110,8 +134,12 @@ export function App({ bridge, kv }: AppProps) {
       setThemeId(resolvedTheme);
       setMode(resolvedMode);
       setSeedColor(resolvedSeed);
+      const effectiveMaterial = resolveEffectiveMaterial(
+        resolvedTheme,
+        bridge.capabilities.windowMaterial,
+      );
       document.documentElement.setAttribute('data-platform', bridge.platform);
-      document.documentElement.setAttribute('data-material', bridge.capabilities.windowMaterial);
+      document.documentElement.setAttribute('data-material', effectiveMaterial);
       applyTheme(document.documentElement, resolvedTheme, resolvedMode, resolvedSeed);
 
       setLastBackupAt(vault.getLastBackupAt());
@@ -121,6 +149,7 @@ export function App({ bridge, kv }: AppProps) {
       setSyncStatus(syncSnap.status);
       setLastSyncAt(syncSnap.lastSyncAt);
       setSyncError(syncSnap.error);
+      setStartError(null);
       setReady(true);
 
       const pendingCapture = await bridge.takePendingQuickCapture?.();
@@ -146,26 +175,50 @@ export function App({ bridge, kv }: AppProps) {
       }
     });
 
-    void bootstrap();
+    const unsubscribeSaveError = vault.subscribeSaveError(setSaveError);
+
+    bootstrap().catch((err: unknown) => {
+      if (!cancelled) {
+        setStartError(err instanceof Error ? err.message : String(err));
+      }
+    });
 
     return () => {
       cancelled = true;
       unsubscribeSync();
+      unsubscribeSaveError();
       unsubscribeQuickCapture?.();
     };
-  }, [vault, bridge, kv, setThemeId, setMode, setSeedColor, setLastBackupAt, setSyncStatus, setLastSyncAt, setSyncError]);
+  }, [startAttempt, vault, bridge, kv, setThemeId, setMode, setSeedColor, setLastBackupAt, setSyncStatus, setLastSyncAt, setSyncError]);
 
   useEffect(() => {
+    if (!ready) return;
+    const effectiveMaterial = resolveEffectiveMaterial(
+      themeId,
+      bridge.capabilities.windowMaterial,
+    );
     document.documentElement.setAttribute('data-platform', bridge.platform);
-    document.documentElement.setAttribute('data-material', bridge.capabilities.windowMaterial);
+    document.documentElement.setAttribute('data-material', effectiveMaterial);
     applyTheme(document.documentElement, themeId, mode, seedColor);
-    void bridge.setWindowMaterial(bridge.capabilities.windowMaterial);
-  }, [bridge, themeId, mode, seedColor]);
+
+    const prev = lastMaterialRef.current;
+    if (prev === null || prev.material !== effectiveMaterial || prev.mode !== mode) {
+      lastMaterialRef.current = { material: effectiveMaterial, mode };
+      void bridge.setWindowMaterial(effectiveMaterial, mode).catch((err: unknown) => {
+        console.warn('Failed to set window material', err);
+        document.documentElement.setAttribute('data-material', 'none');
+      });
+    }
+  }, [ready, bridge, themeId, mode, seedColor]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        if (settingsOpen || quickCaptureOpen) {
+          return;
+        }
+        useUiStore.getState().activeActionMenuClose?.();
         setPaletteOpen(!useUiStore.getState().paletteOpen);
       }
     };
@@ -173,7 +226,42 @@ export function App({ bridge, kv }: AppProps) {
     return () => {
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [setPaletteOpen]);
+  }, [setPaletteOpen, settingsOpen, quickCaptureOpen]);
+
+  useEffect(() => {
+    if (!bridge.onBackButton) return;
+    return bridge.onBackButton(() => {
+      const ui = useUiStore.getState();
+      return handleAppBackButton({
+        hasOpenActionMenu: ui.activeActionMenuClose !== null,
+        closeActionMenu: () => {
+          ui.activeActionMenuClose?.();
+        },
+        quickCaptureOpen: quickCaptureOpenRef.current,
+        closeQuickCapture: () => {
+          setQuickCaptureOpen(false);
+          setQuickCaptureInitialText('');
+        },
+        settingsOpen: ui.settingsOpen,
+        closeSettings: () => {
+          setFocusSyncSection(false);
+          setSettingsOpen(false);
+        },
+        paletteOpen: ui.paletteOpen,
+        closePalette: () => {
+          setPaletteOpen(false);
+        },
+        view: ui.view,
+        goBackFromNote: () => {
+          goBack(vault.getIndex());
+        },
+        goToToday: () => {
+          setView('today');
+        },
+        leaveApp: bridge.leaveApp ? () => bridge.leaveApp?.() : undefined,
+      });
+    });
+  }, [bridge, vault, goBack, setPaletteOpen, setSettingsOpen, setView]);
 
   useEffect(() => {
     const drain = () => {
@@ -181,9 +269,14 @@ export function App({ bridge, kv }: AppProps) {
         // Leave unacked for next retry
       });
     };
+    const flush = () => {
+      void vault.flush().catch(() => {
+        // Shown by the save-error banner
+      });
+    };
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
-        void vault.flush();
+        flush();
       } else if (document.visibilityState === 'visible') {
         drain();
         void vault.syncNow().catch(() => {
@@ -200,6 +293,7 @@ export function App({ bridge, kv }: AppProps) {
       });
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', flush);
     window.addEventListener('focus', onFocus);
     window.addEventListener('online', onOnline);
     const unsubscribeInbox = bridge.onInboxUpdated?.(() => {
@@ -207,6 +301,7 @@ export function App({ bridge, kv }: AppProps) {
     });
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', flush);
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('online', onOnline);
       unsubscribeInbox?.();
@@ -223,16 +318,40 @@ export function App({ bridge, kv }: AppProps) {
     };
   }, [toast, clearToast]);
 
+  useEffect(() => {
+    undoingRef.current = false;
+    if (undoToast === null) return;
+    const timer = setTimeout(() => {
+      clearUndoToast();
+    }, 8000);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [undoToast, clearUndoToast]);
+
+  const handleUndoClick = useCallback(() => {
+    if (undoToast === null || undoingRef.current) return;
+    undoingRef.current = true;
+    const { onUndo } = undoToast;
+    clearUndoToast();
+    void onUndo().catch(() => {
+      showToast({ kind: 'error', text: 'Could not restore note.' });
+    });
+  }, [undoToast, clearUndoToast, showToast]);
+
   const handleSelectTheme = useCallback(
     (nextTheme: ThemeId) => {
       setThemeId(nextTheme);
       void kv.set(THEME_KV_KEY, nextTheme);
       if (nextTheme === 'material-you') {
-        void bridge.getSystemAccentSeed().then((sysSeed) => {
-          if (sysSeed !== null && /^#[0-9a-fA-F]{6}$/.test(sysSeed)) {
-            setSeedColor(sysSeed);
-          }
-        });
+        // The system colour is only a default: a colour the user picked and saved wins.
+        void Promise.all([kv.get(SEED_COLOR_KV_KEY), bridge.getSystemAccentSeed()]).then(
+          ([savedSeed, sysSeed]) => {
+            if (!savedSeed && sysSeed !== null && /^#[0-9a-fA-F]{6}$/.test(sysSeed)) {
+              setSeedColor(sysSeed);
+            }
+          },
+        );
       }
     },
     [bridge, setThemeId, setSeedColor, kv],
@@ -263,7 +382,9 @@ export function App({ bridge, kv }: AppProps) {
       setLastBackupAt(result.exportedAt);
       showToast({
         kind: 'info',
-        text: `Exported ${result.count} ${result.count === 1 ? 'note' : 'notes'} to backup.`,
+        text:
+          `Exported ${result.count} ${result.count === 1 ? 'note' : 'notes'} to backup.` +
+          (result.unreadable > 0 ? ` ${result.unreadable} could not be read.` : ''),
       });
     } catch {
       showToast({
@@ -311,7 +432,13 @@ export function App({ bridge, kv }: AppProps) {
   );
 
   const handleClearDemoNotes = useCallback(async () => {
-    const cleared = await vault.clearDemoNotes();
+    let cleared: number;
+    try {
+      cleared = await vault.clearDemoNotes();
+    } catch {
+      showToast({ kind: 'error', text: 'Could not clear the demo notes.' });
+      return;
+    }
     showToast({
       kind: 'info',
       text:
@@ -323,11 +450,20 @@ export function App({ bridge, kv }: AppProps) {
 
   const handleCreateNote = useCallback(
     (kind: 'card' | 'note') => {
-      void vault.createNote(kind).then((id) => {
-        openNoteView(id);
-      });
+      if (creatingRef.current) return;
+      creatingRef.current = true;
+      void (async () => {
+        try {
+          const id = await vault.createNote(kind);
+          openNoteView(id);
+        } catch {
+          showToast({ kind: 'error', text: 'Could not create note.' });
+        } finally {
+          creatingRef.current = false;
+        }
+      })();
     },
-    [vault, openNoteView],
+    [vault, openNoteView, showToast],
   );
 
   const handleSelectTag = useCallback(
@@ -336,6 +472,25 @@ export function App({ bridge, kv }: AppProps) {
       setView('board');
     },
     [setSelectedTag, setView],
+  );
+
+  /**
+   * Joining another vault replaces daily and demo notes, so the open page is loaded again.
+   * Otherwise it keeps editing a note that was removed, and that text is lost.
+   */
+  const reloadPageAfter = useCallback(
+    async <T,>(joinVault: () => Promise<T>): Promise<T> => {
+      try {
+        return await joinVault();
+      } finally {
+        const { view: openView, activeNoteId: openId } = useUiStore.getState();
+        if (openView === 'canvas' && openId !== null && !vault.getIndex()[openId]) {
+          setView('today');
+        }
+        setViewKey((n) => n + 1);
+      }
+    },
+    [vault, setView],
   );
 
   const handleSyncBadgeClick = useCallback(() => {
@@ -357,33 +512,20 @@ export function App({ bridge, kv }: AppProps) {
         <nav className="app-chrome-nav" aria-label="Primary navigation">
           <button
             type="button"
-            className={view === 'today' ? 'btn-primary' : 'btn'}
+            className={view === 'today' ? 'nav-tab nav-tab-active' : 'nav-tab'}
             aria-current={view === 'today' ? 'page' : undefined}
             onClick={() => setView('today')}
           >
-            <Icon name="today" size={16} />
-            <span>Today</span>
+            Today
           </button>
           <button
             type="button"
-            className={view === 'board' ? 'btn-primary' : 'btn'}
+            className={view === 'board' ? 'nav-tab nav-tab-active' : 'nav-tab'}
             aria-current={view === 'board' ? 'page' : undefined}
             onClick={() => setView('board')}
           >
-            <Icon name="board" size={16} />
-            <span>Board</span>
+            Board
           </button>
-          {activeNoteId !== null && (
-            <button
-              type="button"
-              className={view === 'canvas' ? 'btn-primary' : 'btn'}
-              aria-current={view === 'canvas' ? 'page' : undefined}
-              onClick={() => setView('canvas')}
-            >
-              <Icon name="canvas" size={16} />
-              <span>Canvas</span>
-            </button>
-          )}
         </nav>
 
         <div className="app-chrome-actions">
@@ -395,21 +537,26 @@ export function App({ bridge, kv }: AppProps) {
           />
           <button
             type="button"
-            className="btn"
+            className="chrome-action-btn"
             aria-keyshortcuts="Meta+K Control+K"
             onClick={() => setPaletteOpen(true)}
           >
-            <Icon name="search" size={16} />
-            <span>Search</span>
-            <span className="badge" aria-hidden="true">⌘K</span>
+            <span className="chrome-action-icon" aria-hidden="true">
+              <Icon name="search" size={18} />
+            </span>
+            <span className="chrome-action-label">Search</span>
+            <kbd className="chrome-shortcut" aria-hidden="true">⌘K</kbd>
           </button>
           <button
             type="button"
-            className="btn"
+            className="chrome-action-btn"
+            aria-label="Settings"
             onClick={() => setSettingsOpen(true)}
           >
-            <Icon name="settings" size={16} />
-            <span>Settings</span>
+            <span className="chrome-action-icon" aria-hidden="true">
+              <Icon name="settings" size={18} />
+            </span>
+            <span className="chrome-action-label">Settings</span>
           </button>
         </div>
       </header>
@@ -421,22 +568,68 @@ export function App({ bridge, kv }: AppProps) {
         />
       )}
 
-      <main className="main-content">
-        {!ready ? (
+      {saveError !== null && (
+        <aside className="card banner" role="alert">
+          <div>
+            <strong>Some changes are not saved</strong>
+            <p className="view-subtitle">
+              Keep Pebble open. Free up storage and try again, or export a backup now. ({saveError})
+            </p>
+          </div>
+          <div className="view-toolbar">
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => void vault.flush().catch(() => undefined)}
+            >
+              Try again
+            </button>
+            <button type="button" className="btn" onClick={() => void handleExportBackup()}>
+              Export Backup
+            </button>
+          </div>
+        </aside>
+      )}
+
+      <main className="main-content" tabIndex={-1}>
+        {startError !== null && !ready ? (
+          <div className="editor-surface" role="alert">
+            <div className="editor-body">
+              <h2>Pebble could not open your notes</h2>
+              <p>Nothing has been deleted. ({startError})</p>
+              <div className="view-toolbar">
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => {
+                    setStartError(null);
+                    setStartAttempt((n) => n + 1);
+                  }}
+                >
+                  Try again
+                </button>
+                <button type="button" className="btn" onClick={() => void handleExportBackup()}>
+                  Export readable notes
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : !ready ? (
           <div className="editor-surface">
             <div className="editor-body">Loading vault...</div>
           </div>
         ) : view === 'today' ? (
-          <TodayView onOpenNote={openNoteView} onSelectTag={handleSelectTag} />
+          <TodayView key={viewKey} onOpenNote={openNoteView} onSelectTag={handleSelectTag} />
         ) : view === 'canvas' && activeNoteId !== null ? (
           <CanvasView
+            key={viewKey}
             noteId={activeNoteId}
-            onBackToBoard={() => setView('board')}
+            onBack={() => goBack(vault.getIndex())}
             onOpenNote={openNoteView}
             onSelectTag={handleSelectTag}
           />
         ) : (
-          <BoardView onOpenNote={openNoteView} />
+          <BoardView onOpenNote={openNoteView} onCreateNote={handleCreateNote} />
         )}
       </main>
 
@@ -476,13 +669,15 @@ export function App({ bridge, kv }: AppProps) {
         e2eeUnlocked={syncSnapshot.e2eeUnlocked}
         onSyncNow={() => vault.syncNow()}
         onBootstrapEdge={(url, secret, deviceName) => vault.bootstrapEdge(url, secret, deviceName)}
-        onPairEdge={(url, code, deviceName) => vault.pairEdge(url, code, deviceName)}
+        onPairEdge={(url, code, deviceName) =>
+          reloadPageAfter(() => vault.pairEdge(url, code, deviceName))
+        }
         onCreateEdgePairingCode={() => vault.createEdgePairingCode()}
         onListEdgeDevices={() => vault.listEdgeDevices()}
         onRevokeEdgeDevice={(deviceId) => vault.revokeEdgeDevice(deviceId)}
         onSendSupabaseOtp={(url, anonKey, email) => vault.sendSupabaseOtp(url, anonKey, email)}
         onVerifySupabaseOtp={(url, anonKey, email, token) =>
-          vault.verifySupabaseOtp(url, anonKey, email, token)
+          reloadPageAfter(() => vault.verifySupabaseOtp(url, anonKey, email, token))
         }
         onEnableE2ee={(passphrase) => vault.enableE2ee(passphrase)}
         onUnlockE2ee={(passphrase) => vault.unlockE2ee(passphrase)}
@@ -500,7 +695,31 @@ export function App({ bridge, kv }: AppProps) {
         }}
       />
 
-      <div role="status" aria-live="polite">
+      <div className="toast-stack" role="status" aria-live="polite">
+        {undoToast !== null && (
+          <div className="card toast">
+            <div className="view-header">
+              <span>{undoToast.text}</span>
+              <div className="view-toolbar">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={handleUndoClick}
+                >
+                  Undo
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  aria-label="Dismiss notification"
+                  onClick={clearUndoToast}
+                >
+                  <Icon name="close" size={14} />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         {toast !== null && (
           <div className={toast.kind === 'error' ? 'card toast toast-error' : 'card toast'}>
             <div className="view-header">

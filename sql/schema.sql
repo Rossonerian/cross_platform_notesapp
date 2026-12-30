@@ -36,10 +36,8 @@ CREATE TABLE IF NOT EXISTS assets (
   size_bytes BIGINT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Supabase RLS (uncomment when deploying to Supabase)
--- ALTER TABLE notes ENABLE ROW LEVEL SECURITY;
--- CREATE POLICY notes_owner ON notes FOR ALL USING (user_id = auth.uid()::text) WITH CHECK (user_id = auth.uid()::text);
--- ALTER TABLE note_updates ENABLE ROW LEVEL SECURITY;
--- CREATE POLICY note_updates_owner ON note_updates FOR ALL USING (user_id = auth.uid()::text) WITH CHECK (user_id = auth.uid()::text);
--- ALTER TABLE assets ENABLE ROW LEVEL SECURITY;
--- CREATE POLICY assets_owner ON assets FOR ALL USING (user_id = auth.uid()::text) WITH CHECK (user_id = auth.uid()::text);
+-- Server connects as the table owner, which bypasses RLS
+-- Enabling RLS without policies closes Supabase's public Data API
+ALTER TABLE notes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE note_updates ENABLE ROW LEVEL SECURITY;
+ALTER TABLE assets ENABLE ROW LEVEL SECURITY;

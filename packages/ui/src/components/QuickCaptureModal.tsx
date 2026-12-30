@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Icon } from './Icon';
+import { useUiStore } from '../state/uiStore';
+import { useFocusTrap } from './useFocusTrap';
 
 export interface QuickCaptureModalProps {
   open: boolean;
@@ -14,24 +15,41 @@ export function QuickCaptureModal({
   onSubmit,
   onClose,
 }: QuickCaptureModalProps) {
-  const [text, setText] = useState(initialText);
+  const text = useUiStore((s) => s.quickCaptureDraft);
+  const setText = useUiStore((s) => s.setQuickCaptureDraft);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useFocusTrap({
+    open,
+    containerRef,
+    onEscape: submitting ? undefined : onClose,
+    initialFocusRef: textareaRef,
+  });
 
   useEffect(() => {
     if (open) {
-      setText(initialText);
+      if (initialText.length > 0) {
+        // Text shared into the app joins an unsaved draft; it never replaces it.
+        const draft = useUiStore.getState().quickCaptureDraft;
+        if (!draft.includes(initialText)) {
+          setText(draft.trim().length > 0 ? `${draft}\n${initialText}` : initialText);
+        }
+      }
       setError(null);
-      requestAnimationFrame(() => {
-        textareaRef.current?.focus();
-      });
     }
-  }, [open, initialText]);
+  }, [open, initialText, setText]);
 
   if (!open) {
     return null;
   }
+
+  const handleCancel = () => {
+    setText('');
+    onClose();
+  };
 
   const handleSubmit = async (): Promise<void> => {
     const trimmed = text.trim();
@@ -42,6 +60,7 @@ export function QuickCaptureModal({
     setError(null);
     try {
       await onSubmit(trimmed);
+      setText('');
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save quick capture');
@@ -61,29 +80,15 @@ export function QuickCaptureModal({
       }}
     >
       <div
+        ref={containerRef}
         className="palette"
         role="dialog"
         aria-modal="true"
         aria-label="Quick Capture"
-        onKeyDown={(e) => {
-          if (e.key === 'Escape' && !submitting) {
-            e.preventDefault();
-            onClose();
-          }
-        }}
+        tabIndex={-1}
       >
         <div className="view-header">
           <h2 className="view-title">Quick Capture</h2>
-          <button
-            type="button"
-            className="btn"
-            aria-label="Close quick capture"
-            disabled={submitting}
-            onClick={onClose}
-          >
-            <Icon name="close" size={16} />
-            <span>Cancel</span>
-          </button>
         </div>
 
         <label className="view-subtitle" htmlFor="quick-capture-input">
@@ -125,7 +130,7 @@ export function QuickCaptureModal({
             type="button"
             className="btn"
             disabled={submitting}
-            onClick={onClose}
+            onClick={handleCancel}
           >
             Cancel
           </button>

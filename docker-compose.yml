@@ -1,0 +1,56 @@
+# Run with: docker compose --env-file apps/edge-api/.env up -d --build
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pebble
+      POSTGRES_DB: pebble
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run pnpm selfhost setup --docker first}
+    volumes:
+      - pebble-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pebble -d pebble"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/edge-api/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://pebble:${POSTGRES_PASSWORD:?run pnpm selfhost setup --docker first}@db:5432/pebble
+      EDGE_BOOTSTRAP_SECRET: ${EDGE_BOOTSTRAP_SECRET:?run pnpm selfhost setup --docker first}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+    ports:
+      - "127.0.0.1:${PEBBLE_PORT:-8787}:8787"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+
+  caddy:
+    profiles: ["https"]
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - api
+    environment:
+      PEBBLE_DOMAIN: ${PEBBLE_DOMAIN:-}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  pebble-db:
+  caddy-data:
+  caddy-config:

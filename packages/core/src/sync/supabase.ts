@@ -8,6 +8,80 @@ import {
   bytesToPgHex,
   pgHexToBytes,
 } from './codec';
+import { HttpSyncError } from './http';
+import { withTimeout } from './timeout';
+
+const SUPABASE_FETCH_TIMEOUT_MS = 60_000;
+const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+
+function createTimedFetch(timeoutMs: number): typeof fetch {
+  return (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const callerSignal = init?.signal;
+    return withTimeout(timeoutMs, async (timeoutSignal) => {
+      const combined = new AbortController();
+      const onTimeoutAbort = (): void => {
+        combined.abort(timeoutSignal.reason);
+      };
+      const onCallerAbort = (): void => {
+        combined.abort(callerSignal?.reason);
+      };
+
+      if (callerSignal) {
+        if (callerSignal.aborted) {
+          combined.abort(callerSignal.reason);
+        } else {
+          callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+        }
+      }
+      if (timeoutSignal.aborted) {
+        combined.abort(timeoutSignal.reason);
+      } else {
+        timeoutSignal.addEventListener('abort', onTimeoutAbort, { once: true });
+      }
+
+      try {
+        const res = await globalThis.fetch(input, {
+          ...init,
+          signal: combined.signal,
+        });
+        const headers = new Headers(res.headers);
+        headers.delete('content-encoding');
+        headers.delete('content-length');
+
+        if (NULL_BODY_STATUSES.has(res.status)) {
+          return new Response(null, {
+            status: res.status,
+            statusText: res.statusText,
+            headers,
+          });
+        }
+
+        const body = await res.arrayBuffer();
+        return new Response(body, {
+          status: res.status,
+          statusText: res.statusText,
+          headers,
+        });
+      } finally {
+        timeoutSignal.removeEventListener('abort', onTimeoutAbort);
+        callerSignal?.removeEventListener('abort', onCallerAbort);
+      }
+    });
+  };
+}
+
+function readE2eeMetaFromUser(user: { user_metadata?: Record<string, unknown> }): E2eeMeta {
+  const rawMeta = user.user_metadata?.pebble_e2ee as Partial<E2eeMeta> | undefined;
+  return rawMeta
+    ? {
+        enabled: Boolean(rawMeta.enabled),
+        kdfSalt: typeof rawMeta.kdfSalt === 'string' ? rawMeta.kdfSalt : null,
+        kdfIterations:
+          typeof rawMeta.kdfIterations === 'number' ? rawMeta.kdfIterations : null,
+        keyCheck: typeof rawMeta.keyCheck === 'string' ? rawMeta.keyCheck : null,
+      }
+    : { ...DEFAULT_E2EE_META };
+}
 
 export interface SupabaseAuthStorage {
   getItem(key: string): string | null | Promise<string | null>;
@@ -71,6 +145,9 @@ export class SupabaseAdapter implements SyncAdapter, VaultMetaAdapter {
           autoRefreshToken: true,
           detectSessionInUrl: false,
         },
+        global: {
+          fetch: createTimedFetch(SUPABASE_FETCH_TIMEOUT_MS),
+        },
       });
   }
 
@@ -101,25 +178,21 @@ export class SupabaseAdapter implements SyncAdapter, VaultMetaAdapter {
 
   async getVault(): Promise<VaultInfo> {
     const user = await this.requireUser();
-    const rawMeta = user.user_metadata?.pebble_e2ee as Partial<E2eeMeta> | undefined;
-    const e2ee: E2eeMeta = rawMeta
-      ? {
-          enabled: Boolean(rawMeta.enabled),
-          kdfSalt: typeof rawMeta.kdfSalt === 'string' ? rawMeta.kdfSalt : null,
-          kdfIterations:
-            typeof rawMeta.kdfIterations === 'number' ? rawMeta.kdfIterations : null,
-          keyCheck: typeof rawMeta.keyCheck === 'string' ? rawMeta.keyCheck : null,
-        }
-      : { ...DEFAULT_E2EE_META };
-
     return {
       vaultId: user.id,
-      e2ee,
+      e2ee: readE2eeMetaFromUser(user),
     };
   }
 
   async setVaultE2ee(meta: E2eeMeta): Promise<void> {
-    await this.requireUser();
+    const user = await this.requireUser();
+    const existing = readE2eeMetaFromUser(user);
+    if (existing.enabled) {
+      if (meta.enabled && existing.keyCheck === meta.keyCheck) {
+        return;
+      }
+      throw new HttpSyncError(409, 'Encryption is already on for this vault');
+    }
     const { error } = await this.client.auth.updateUser({
       data: {
         pebble_e2ee: {
@@ -237,6 +310,17 @@ export class SupabaseAdapter implements SyncAdapter, VaultMetaAdapter {
   ): Promise<{ ackIds: string[]; latestSeq: number }> {
     const user = await this.requireUser();
     const userId = user.id;
+    const e2ee = readE2eeMetaFromUser(user);
+    if (e2ee.enabled) {
+      const hasUnencryptedUpdate = updates.some((u) => !u.encrypted);
+      const hasPlainIndex = registry.some((r) => r.plainIndex !== undefined);
+      if (hasUnencryptedUpdate || hasPlainIndex) {
+        throw new HttpSyncError(
+          409,
+          'Unencrypted updates are rejected when E2EE is enabled',
+        );
+      }
+    }
 
     if (registry.length > 0) {
       const noteRows = registry.map((entry) => ({

@@ -44,18 +44,18 @@ xcodebuild -project apps/mobile/ios/App/App.xcodeproj -scheme App -sdk iphonesim
 
 ## Sync Setup
 
-For `edge-api` (Neon Postgres) and Supabase setup, environment variables, `CORS_ORIGINS`, and Device-1 bootstrap commands, see [apps/edge-api/README.md](apps/edge-api/README.md). For manual verification across all platforms, see [docs/TESTING.md](docs/TESTING.md).
+Sync is optional and runs on a server you own. [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md) covers free and paid hosts (Neon, Supabase, Render, Docker at home and more). For manual verification across all platforms, see [docs/TESTING.md](docs/TESTING.md).
 
 ## Repository Layout
 
 - `packages/core` — CRDT (`yjs`), E2EE crypto, Markdown/frontmatter, export/import, `DocStore`, and sync adapters
-- `packages/themes` — 4 themes (`liquid-glass`, `material-you`, `pixel-art`, `vector-art`) in light/dark modes and icons
+- `packages/themes` — 5 themes (`loose-sheets`, `liquid-glass`, `material-you`, `pixel-art`, `vector-art`) in light/dark modes and icons
 - `packages/ui` — React + CodeMirror 6 web app and shared UI shell
 - `apps/desktop` — Tauri v2 shell (macOS, Windows, Linux)
 - `apps/mobile` — Capacitor 9 shell (Android, iOS) with SQLite store, widgets, share targets, tile/intent
 - `apps/edge-api` — Hono sync and device-pairing API
-- `sql/` — Postgres schema (`sql/schema.sql`)
-- `docs/` — Architecture decisions, design contracts, progress log, testing plan, and platform matrix
+- `sql/` — Postgres schema (`sql/schema.sql`) and the extra rules for direct Supabase sync (`sql/supabase.sql`)
+- `docs/` — Self-hosting guide, architecture decisions, design contracts, progress log, testing plan, and platform matrix
 
 ## Licence
 

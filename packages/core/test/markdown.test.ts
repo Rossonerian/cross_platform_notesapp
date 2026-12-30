@@ -101,6 +101,21 @@ describe('toggleTaskAt', () => {
     expect(toggleTaskAt(md, 0)).toBe(md);
     expect(toggleTaskAt(md, 99)).toBe(md);
   });
+
+  it('extracts and toggles tasks on CRLF bodies without altering offsets or line endings', () => {
+    const md = 'Intro\r\n- [ ] first\r\n* [x] second\r\n';
+    const tasks = extractTasks(md);
+    expect(tasks).toHaveLength(2);
+    expect(tasks[0]).toMatchObject({ line: 1, checked: false, text: 'first', raw: '- [ ] first\r' });
+    expect(tasks[1]).toMatchObject({ line: 2, checked: true, text: 'second', raw: '* [x] second\r' });
+    for (const t of tasks) {
+      expect(md.slice(t.from, t.to)).toBe(t.raw);
+    }
+
+    const toggled = toggleTaskAt(md, 1);
+    expect(toggled).toBe('Intro\r\n- [x] first\r\n* [x] second\r\n');
+    expect(toggleTaskAt(toggled, 2)).toBe('Intro\r\n- [x] first\r\n* [ ] second\r\n');
+  });
 });
 
 describe('extractTitle', () => {
@@ -123,6 +138,12 @@ describe('extractTitle', () => {
 });
 
 describe('extractExcerpt', () => {
+  it('leaves out callout codes such as [!tip]', () => {
+    expect(extractExcerpt('# Title\n\n> [!tip] Stays here\n> [!note]\n> Second')).toBe(
+      'Stays here Second',
+    );
+  });
+
   it('excludes title line, collapses whitespace, and respects max length', () => {
     const md = '# My Title\n\nFirst   paragraph\nwith **bold**   text.';
     expect(extractExcerpt(md, 200)).toBe('First paragraph with bold text.');

@@ -124,7 +124,7 @@ export function extractExcerpt(body: string, max = 200): string {
   for (let i = startIndex; i < lines.length; i++) {
     const info = lines[i];
     if (!info || info.inFence) continue;
-    const stripped = stripMarkdownMarkers(info.raw);
+    const stripped = stripMarkdownMarkers(info.raw).replace(/^\[![a-z]+\][+-]?\s*/i, '');
     if (stripped.length > 0) {
       parts.push(stripped);
     }
@@ -188,7 +188,8 @@ export function extractTasks(body: string): Task[] {
 
   for (const info of lines) {
     if (info.inFence) continue;
-    const match = TASK_RE.exec(info.raw);
+    const lineForMatch = info.raw.endsWith('\r') ? info.raw.slice(0, -1) : info.raw;
+    const match = TASK_RE.exec(lineForMatch);
     if (!match) continue;
     const leading = match[1] ?? '';
     const mark = match[2] ?? ' ';

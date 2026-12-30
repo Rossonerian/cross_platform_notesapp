@@ -31,21 +31,45 @@ pub fn parse_windows_dwm_accent(stdout: &str) -> Option<String> {
     None
 }
 
+pub fn parse_window_theme(mode: Option<&str>) -> Result<Option<tauri::Theme>, String> {
+    match mode {
+        None => Ok(None),
+        Some("light") => Ok(Some(tauri::Theme::Light)),
+        Some("dark") => Ok(Some(tauri::Theme::Dark)),
+        Some(_) => Err("unsupported window mode".into()),
+    }
+}
+
 #[tauri::command]
-pub fn set_window_material(window: tauri::WebviewWindow, material: String) -> Result<(), String> {
+pub fn set_window_material(
+    window: tauri::WebviewWindow,
+    material: String,
+    mode: Option<String>,
+) -> Result<(), String> {
     match material.as_str() {
         "vibrancy" | "mica" | "acrylic" | "none" => {}
         _ => return Err("unsupported window material".to_string()),
     }
 
+    let window_theme = parse_window_theme(mode.as_deref())?;
+
     #[cfg(target_os = "macos")]
     {
         use window_vibrancy::{apply_vibrancy, clear_vibrancy, NSVisualEffectMaterial};
+        // Applying always adds a layer, so remove the previous one first.
+        let _ = clear_vibrancy(&window);
         if material == "vibrancy" {
             apply_vibrancy(&window, NSVisualEffectMaterial::HudWindow, None, None)
                 .map_err(|e| format!("failed to apply vibrancy: {e}"))?;
-        } else {
-            let _ = clear_vibrancy(&window);
+        }
+        if let Some(theme) = window_theme {
+            if let Err(err) = window.set_theme(Some(theme)) {
+                if material == "vibrancy" {
+                    eprintln!("failed to set window theme in vibrancy mode: {err}");
+                    let _ = clear_vibrancy(&window);
+                }
+                return Err(format!("failed to set window theme: {err}"));
+            }
         }
     }
 
@@ -68,11 +92,20 @@ pub fn set_window_material(window: tauri::WebviewWindow, material: String) -> Re
                 let _ = clear_acrylic(&window);
             }
         }
+        if let Some(theme) = window_theme {
+            window
+                .set_theme(Some(theme))
+                .map_err(|e| format!("failed to set window theme: {e}"))?;
+        }
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = window;
+        if let Some(theme) = window_theme {
+            window
+                .set_theme(Some(theme))
+                .map_err(|e| format!("failed to set window theme: {e}"))?;
+        }
     }
 
     Ok(())
@@ -98,7 +131,10 @@ pub fn get_system_accent_seed() -> Result<Option<String>, String> {
 
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let output = std::process::Command::new("C:\\Windows\\System32\\reg.exe")
+            .creation_flags(CREATE_NO_WINDOW)
             .args([
                 "query",
                 "HKCU\\Software\\Microsoft\\Windows\\DWM",
@@ -147,5 +183,20 @@ mod tests {
         assert_eq!(parse_windows_dwm_accent(sample).as_deref(), Some("#0078D7"));
         assert_eq!(parse_windows_dwm_accent("AccentColor REG_DWORD 0xFF112233").as_deref(), Some("#332211"));
         assert_eq!(parse_windows_dwm_accent("ERROR: The system was unable to find the specified registry key"), None);
+    }
+
+    #[test]
+    fn parses_window_theme_modes() {
+        assert_eq!(parse_window_theme(None), Ok(None));
+        assert_eq!(parse_window_theme(Some("light")), Ok(Some(tauri::Theme::Light)));
+        assert_eq!(parse_window_theme(Some("dark")), Ok(Some(tauri::Theme::Dark)));
+        assert_eq!(
+            parse_window_theme(Some("system")),
+            Err("unsupported window mode".to_string())
+        );
+        assert_eq!(
+            parse_window_theme(Some("")),
+            Err("unsupported window mode".to_string())
+        );
     }
 }

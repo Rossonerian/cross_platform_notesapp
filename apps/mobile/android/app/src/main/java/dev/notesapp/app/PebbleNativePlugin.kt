@@ -269,7 +269,15 @@ class PebbleNativePlugin : Plugin() {
                     putExtra(Intent.EXTRA_TITLE, safeName)
                 }
                 handedOff = true
-                startActivityForResult(call, intent, "handleSaveExportZip")
+                activity.runOnUiThread {
+                    try {
+                        startActivityForResult(call, intent, "handleSaveExportZip")
+                    } catch (_: Exception) {
+                        pendingExportBytes = null
+                        exportInProgress.set(false)
+                        call.reject("Failed to open the save dialog")
+                    }
+                }
             } catch (_: IllegalArgumentException) {
                 handedOff = false
                 exportInProgress.set(false)
@@ -446,7 +454,7 @@ class PebbleNativePlugin : Plugin() {
 
                             if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
                                 queue.addLast(childId to relativePath)
-                            } else {
+                            } else if (isImportableName(name)) {
                                 fileCount++
                                 if (fileCount > MAX_IMPORT_FILES) {
                                     call.reject("Import exceeds maximum of $MAX_IMPORT_FILES files")
@@ -478,6 +486,9 @@ class PebbleNativePlugin : Plugin() {
             }
         }
     }
+
+    private fun isImportableName(name: String): Boolean =
+        listOf(".md", ".markdown", ".zip").any { name.endsWith(it, ignoreCase = true) }
 
     private fun queryDisplayName(uri: Uri): String? {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->

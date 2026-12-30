@@ -3,7 +3,7 @@ import { THEME_IDS, THEMES, type Mode, type ThemeId } from '@pebble/themes';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useUiStore } from '../state/uiStore';
 import { useVaultIndex } from '../vault/context';
-import { Icon } from './Icon';
+import { useFocusTrap } from './useFocusTrap';
 
 export interface CommandPaletteProps {
   open: boolean;
@@ -50,27 +50,28 @@ export function CommandPalette({
   const [activeIndex, setActiveIndex] = useState(0);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const listboxId = useId();
   const optionPrefix = useId();
 
+  const skipFocusRestore = useFocusTrap({
+    open,
+    containerRef,
+    onEscape: onClose,
+    initialFocusRef: inputRef,
+  });
+
   useEffect(() => {
     if (open) {
-      previousFocusRef.current =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setQuery('');
       setActiveIndex(0);
-      requestAnimationFrame(() => {
-        inputRef.current?.focus();
-      });
-    } else if (previousFocusRef.current) {
-      const target = previousFocusRef.current;
-      previousFocusRef.current = null;
-      target.focus();
     }
   }, [open]);
 
   const actions = useMemo<PaletteAction[]>(() => {
+    if (!open) {
+      return [];
+    }
     const list: PaletteAction[] = [
       {
         id: 'nav:today',
@@ -80,44 +81,44 @@ export function CommandPalette({
         run: onJumpToToday,
       },
       {
-        id: 'create:card',
-        label: 'New Card',
-        category: 'Create',
-        keywords: 'create add card note',
-        run: () => onCreateNote('card'),
-      },
-      {
         id: 'create:note',
-        label: 'New Note',
+        label: 'New note',
         category: 'Create',
         keywords: 'create add note document',
         run: () => onCreateNote('note'),
       },
       {
+        id: 'create:card',
+        label: 'New card',
+        category: 'Create',
+        keywords: 'create add card note',
+        run: () => onCreateNote('card'),
+      },
+      {
         id: 'vault:export',
         label: 'Export Backup (.zip)',
-        category: 'Vault',
+        category: 'Backup',
         keywords: 'export backup zip download',
         run: onExportBackup,
       },
       {
         id: 'vault:import-files',
         label: 'Import Files (.md / .zip)',
-        category: 'Vault',
+        category: 'Backup',
         keywords: 'import markdown zip obsidian files',
         run: onImportFiles,
       },
       {
         id: 'vault:import-folder',
         label: 'Import Folder',
-        category: 'Vault',
+        category: 'Backup',
         keywords: 'import folder directory obsidian vault',
         run: onImportFolder,
       },
       {
         id: 'vault:clear-demo',
         label: 'Clear Demo Notes',
-        category: 'Vault',
+        category: 'Backup',
         keywords: 'clear remove seed demo notes',
         run: onClearDemoNotes,
       },
@@ -181,6 +182,7 @@ export function CommandPalette({
 
     return list;
   }, [
+    open,
     index,
     mode,
     themeId,
@@ -208,23 +210,40 @@ export function CommandPalette({
     });
   }, [actions, query]);
 
+  const visible = useMemo(() => filtered.slice(0, 50), [filtered]);
+
   useEffect(() => {
     setActiveIndex(0);
   }, [query]);
+
+  const clampedIndex =
+    visible.length === 0 ? -1 : Math.min(activeIndex, visible.length - 1);
+  const activeAction = clampedIndex >= 0 ? visible[clampedIndex] : undefined;
+  const activeOptionId =
+    activeAction !== undefined ? `${optionPrefix}-${clampedIndex}` : undefined;
+
+  useEffect(() => {
+    if (!open || activeOptionId === undefined) return;
+    const el = document.getElementById(activeOptionId);
+    el?.scrollIntoView?.({ block: 'nearest' });
+  }, [open, activeOptionId]);
 
   if (!open) {
     return null;
   }
 
-  const clampedIndex =
-    filtered.length === 0 ? -1 : Math.min(activeIndex, filtered.length - 1);
-  const activeAction = clampedIndex >= 0 ? filtered[clampedIndex] : undefined;
-  const activeOptionId =
-    activeAction !== undefined ? `${optionPrefix}-${clampedIndex}` : undefined;
-
   const executeAction = (action: PaletteAction): void => {
+    const staysHere = action.category === 'Appearance' || action.category === 'Backup';
+    if (!staysHere) skipFocusRestore();
     onClose();
     action.run();
+    if (!staysHere) {
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body) {
+          document.querySelector<HTMLElement>('.main-content')?.focus({ preventScroll: true });
+        }
+      });
+    }
   };
 
   return (
@@ -238,27 +257,22 @@ export function CommandPalette({
       }}
     >
       <div
+        ref={containerRef}
         className="palette"
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') {
-            e.preventDefault();
-            onClose();
-          }
-        }}
+        tabIndex={-1}
       >
         <div className="view-header">
-          <h2 className="board-card-title">Command Palette</h2>
+          <h2 className="board-card-title">Search</h2>
           <button
             type="button"
             className="btn btn-sm"
             aria-label="Close command palette"
             onClick={onClose}
           >
-            <Icon name="close" size={16} />
-            <span>Close</span>
+            Close
           </button>
         </div>
 
@@ -272,19 +286,22 @@ export function CommandPalette({
           aria-controls={listboxId}
           aria-activedescendant={activeOptionId}
           aria-autocomplete="list"
-          placeholder="Type a command, note title, or #tag..."
+          placeholder="Search notes and commands"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) {
+              return;
+            }
             if (e.key === 'ArrowDown') {
               e.preventDefault();
-              if (filtered.length > 0) {
-                setActiveIndex((prev) => (prev + 1) % filtered.length);
+              if (visible.length > 0) {
+                setActiveIndex((prev) => (prev + 1) % visible.length);
               }
             } else if (e.key === 'ArrowUp') {
               e.preventDefault();
-              if (filtered.length > 0) {
-                setActiveIndex((prev) => (prev - 1 + filtered.length) % filtered.length);
+              if (visible.length > 0) {
+                setActiveIndex((prev) => (prev - 1 + visible.length) % visible.length);
               }
             } else if (e.key === 'Enter') {
               if (activeAction !== undefined) {
@@ -296,12 +313,12 @@ export function CommandPalette({
         />
 
         <ul id={listboxId} role="listbox" aria-label="Palette results" className="palette-list">
-          {filtered.length === 0 ? (
+          {visible.length === 0 ? (
             <li className="palette-item" aria-disabled="true">
               <span>No matching commands or notes</span>
             </li>
           ) : (
-            filtered.map((action, idx) => {
+            visible.map((action, idx) => {
               const selected = idx === clampedIndex;
               return (
                 <li
@@ -310,16 +327,42 @@ export function CommandPalette({
                   role="option"
                   aria-selected={selected}
                   className="palette-item"
+                  style={{
+                    borderBottom: '1px solid var(--border-subtle)',
+                  }}
                   onMouseEnter={() => setActiveIndex(idx)}
                   onClick={() => executeAction(action)}
                 >
-                  <span>{action.label}</span>
-                  <span className="badge">{action.category}</span>
+                  <span
+                    style={{
+                      minWidth: 0,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {action.label}
+                  </span>
+                  <span
+                    style={{
+                      flexShrink: 0,
+                      fontSize: '0.8125rem',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    {action.category}
+                  </span>
                 </li>
               );
             })
           )}
         </ul>
+
+        {filtered.length > visible.length && (
+          <p className="view-subtitle" role="status">
+            {`Showing ${visible.length} of ${filtered.length}. Type more to narrow it down.`}
+          </p>
+        )}
       </div>
     </div>
   );

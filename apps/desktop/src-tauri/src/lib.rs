@@ -4,6 +4,7 @@ mod material;
 mod security;
 
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -14,6 +15,8 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 pub struct AppState {
     pub current_shortcut: Mutex<Option<String>>,
     pub pending_quick_capture: Mutex<Option<String>>,
+    /// True once the UI has asked for the pending capture and listens for events itself.
+    pub ui_ready: AtomicBool,
 }
 
 impl Default for AppState {
@@ -21,6 +24,7 @@ impl Default for AppState {
         Self {
             current_shortcut: Mutex::new(None),
             pending_quick_capture: Mutex::new(None),
+            ui_ready: AtomicBool::new(false),
         }
     }
 }
@@ -91,6 +95,8 @@ pub fn validate_shortcut(accel: &str) -> Result<(), String> {
 }
 
 fn focus_main_window(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    let _ = app.show();
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
@@ -98,10 +104,29 @@ fn focus_main_window(app: &AppHandle) {
     }
 }
 
+/// The red close button hides the window, so the menu bar icon and the capture shortcut keep working.
+#[cfg(target_os = "macos")]
+fn hide_on_close(window: &tauri::Window, event: &tauri::WindowEvent) {
+    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        api.prevent_close();
+        // Hiding only the window would leave an empty full-screen Space behind.
+        let hidden = if window.is_fullscreen().unwrap_or(false) {
+            window.app_handle().hide()
+        } else {
+            window.hide()
+        };
+        if let Err(err) = hidden {
+            eprintln!("failed to hide the window on close: {err}");
+        }
+    }
+}
+
 fn trigger_quick_capture(app: &AppHandle, text: Option<String>) {
-    if let Some(ref draft) = text {
-        if let Ok(mut pending) = app.state::<AppState>().pending_quick_capture.lock() {
-            *pending = Some(draft.clone());
+    let state = app.state::<AppState>();
+    if let Ok(mut pending) = state.pending_quick_capture.lock() {
+        // Checked under the lock, so a capture cannot be stored after the UI took over.
+        if !state.ui_ready.load(Ordering::SeqCst) {
+            *pending = Some(text.clone().unwrap_or_default());
         }
     }
     focus_main_window(app);
@@ -237,11 +262,9 @@ fn set_global_shortcut(app: tauri::AppHandle, accel: String) -> Result<(), Strin
 
 #[tauri::command]
 fn take_pending_quick_capture(state: tauri::State<'_, AppState>) -> Option<String> {
-    state
-        .pending_quick_capture
-        .lock()
-        .ok()
-        .and_then(|mut guard| guard.take())
+    let mut pending = state.pending_quick_capture.lock().ok()?;
+    state.ui_ready.store(true, Ordering::SeqCst);
+    pending.take()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -316,8 +339,22 @@ pub fn run() {
             take_pending_quick_capture,
         ]);
 
-    if let Err(err) = builder.run(tauri::generate_context!()) {
-        eprintln!("error while running Pebble desktop application: {err}");
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_window_event(hide_on_close);
+
+    match builder.build(tauri::generate_context!()) {
+        Ok(app) => app.run(|_app, _event| {
+            // Clicking the Dock icon brings a closed window back.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } = _event
+            {
+                focus_main_window(_app);
+            }
+        }),
+        Err(err) => eprintln!("error while running Pebble desktop application: {err}"),
     }
 }
 

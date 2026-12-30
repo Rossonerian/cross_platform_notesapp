@@ -43,6 +43,7 @@ export interface NoteRegistryEntry {
 
 export interface SyncAdapter {
   readonly name: string;
+  readonly maxPushBytes?: number;
   pull(sinceSeq: number): Promise<{
     updates: SyncDelta[];
     registry: NoteRegistryEntry[];
@@ -51,7 +52,11 @@ export interface SyncAdapter {
   push(
     updates: SyncDelta[],
     registry: NoteRegistryEntry[],
-  ): Promise<{ ackIds: string[]; latestSeq: number }>;
+  ): Promise<{
+    ackIds: string[];
+    latestSeq: number;
+    rejected?: Array<{ noteId: string; reason: string }>;
+  }>;
   healthCheck(): Promise<{ ok: boolean; latencyMs: number; message?: string }>;
 }
 

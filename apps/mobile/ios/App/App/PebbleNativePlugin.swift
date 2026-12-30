@@ -396,7 +396,8 @@ public class PebbleNativePlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDe
 
         for case let fileURL as URL in enumerator {
             let resourceValues = try? fileURL.resourceValues(forKeys: [.isRegularFileKey])
-            guard resourceValues?.isRegularFile == true else {
+            guard resourceValues?.isRegularFile == true,
+                  ["md", "markdown", "zip"].contains(fileURL.pathExtension.lowercased()) else {
                 continue
             }
             if results.count >= maxImportFiles {

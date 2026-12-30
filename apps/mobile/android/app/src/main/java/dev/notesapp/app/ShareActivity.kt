@@ -11,7 +11,7 @@ class ShareActivity : Activity() {
         super.onCreate(savedInstanceState)
 
         val currentIntent = intent
-        if (currentIntent?.action != Intent.ACTION_SEND || currentIntent.type != "text/plain") {
+        if (currentIntent?.action != Intent.ACTION_SEND || Intent.normalizeMimeType(currentIntent.type) != "text/plain") {
             finish()
             return
         }

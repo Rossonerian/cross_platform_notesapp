@@ -112,8 +112,8 @@ export function createTauriPlatformBridge(deps?: TauriBridgeDeps): PlatformBridg
     async getSystemAccentSeed() {
       return invoke<string | null>('get_system_accent_seed');
     },
-    async setWindowMaterial(material) {
-      await invoke<void>('set_window_material', { material });
+    async setWindowMaterial(material, mode) {
+      await invoke<void>('set_window_material', { material, mode: mode ?? null });
     },
     async saveExport(files, suggestedName) {
       const zipped = zipVault(files);
