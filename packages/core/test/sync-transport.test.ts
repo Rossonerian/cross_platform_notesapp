@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
+  DEVICE_REMOVED_MESSAGE,
   HttpSyncAdapter,
   HttpSyncError,
   MemoryDocStore,
@@ -106,6 +107,19 @@ describe('HttpSyncAdapter timeouts and rejected items', () => {
     });
 
     await expect(adapter.pull(0)).rejects.toThrow(SyncTimeoutError);
+  });
+
+  it('tells a removed device what happened instead of showing the HTTP status', async () => {
+    const adapter = new HttpSyncAdapter({
+      baseUrl: 'https://sync.example.com',
+      getToken: () => 'tok',
+      fetchImpl: async () => new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 }),
+    });
+
+    await expect(adapter.pull(0)).rejects.toMatchObject({
+      status: 401,
+      message: DEVICE_REMOVED_MESSAGE,
+    });
   });
 
   it('rejects hanging response body within requestTimeoutMs', async () => {

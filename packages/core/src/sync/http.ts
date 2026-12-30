@@ -147,6 +147,9 @@ export function chunkPushBatches(
   return batches;
 }
 
+export const DEVICE_REMOVED_MESSAGE =
+  'This device was removed from sync. Your notes are still here. To sync again, disconnect and pair this device again.';
+
 export class HttpSyncError extends Error {
   readonly status: number;
 
@@ -401,6 +404,9 @@ export class HttpSyncAdapter implements SyncAdapter, EdgePairApi {
         signal,
       });
 
+      if (requireAuth && res.status === 401) {
+        throw new HttpSyncError(401, DEVICE_REMOVED_MESSAGE);
+      }
       if (!res.ok) {
         let detail = `HTTP ${res.status}`;
         try {

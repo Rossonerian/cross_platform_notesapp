@@ -31,7 +31,7 @@ test.describe('Hands-on findings', () => {
     expect(errors).toEqual([]);
   });
 
-  test('the page background follows the theme and clears for window glass', async ({ page }) => {
+  test('the page background follows the theme and lets window glass through', async ({ page }) => {
     await page.goto('/');
     await expect(page.getByRole('region', { name: 'Today stream' })).toBeVisible();
     const pageColor = () =>
@@ -43,7 +43,11 @@ test.describe('Hands-on findings', () => {
 
     // The Mac app sets this when the window itself draws the glass.
     await page.evaluate(() => document.documentElement.setAttribute('data-material', 'vibrancy'));
-    await expect.poll(pageColor).toBe('rgba(0, 0, 0, 0)');
+    // It lets some glass through but keeps a tint, so text on it stays readable.
+    await expect.poll(pageColor).toMatch(/ \/ 0\.85\)$/);
+    expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(
+      'rgba(0, 0, 0, 0)',
+    );
   });
 
   test('a new note takes typing without a click', async ({ page }) => {
